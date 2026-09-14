@@ -44,6 +44,7 @@ INSTALLED_APPS = [
     'vehicles',
     'diagnostics',
     'providers',
+    'service_requests',
 ]
 
 MIDDLEWARE = [
