@@ -45,6 +45,7 @@ INSTALLED_APPS = [
     'diagnostics',
     'providers',
     'service_requests',
+    'matching',
 ]
 
 MIDDLEWARE = [
