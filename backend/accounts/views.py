@@ -1,3 +1,4 @@
+from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -5,13 +6,28 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.token_blacklist.models import (
+    BlacklistedToken,
+    OutstandingToken,
+)
 
+from .email_utils import (
+    send_password_reset_email,
+    send_verification_email,
+)
 from .serializers import (
     LoginSerializer,
     LogoutSerializer,
+    PasswordResetConfirmSerializer,
+    PasswordResetRequestSerializer,
     RegisterSerializer,
+    ResendVerificationSerializer,
     UserSerializer,
+    VerifyEmailSerializer,
 )
+
+
+User = get_user_model()
 
 
 class RegisterView(APIView):
@@ -22,9 +38,14 @@ class RegisterView(APIView):
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
 
+        send_verification_email(user, request=request)
+
         return Response(
             {
-                'message': 'Registration successful.',
+                'message': (
+                    'Registration successful. Verify your email '
+                    'before logging in.'
+                ),
                 'user': UserSerializer(user).data,
             },
             status=status.HTTP_201_CREATED,
@@ -39,9 +60,6 @@ class LoginView(APIView):
         serializer.is_valid(raise_exception=True)
 
         user = serializer.validated_data['user']
-
-        # Development-only for Phase 4A:
-        # is_email_verified will be enforced in Phase 4A.2.
         refresh = RefreshToken.for_user(user)
 
         return Response(
@@ -94,5 +112,111 @@ class LogoutView(APIView):
 
         return Response(
             {'message': 'Logout successful.'},
+            status=status.HTTP_200_OK,
+        )
+
+
+class VerifyEmailView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = VerifyEmailSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        user = serializer.validated_data['user']
+
+        if serializer.validated_data['already_verified']:
+            return Response(
+                {'message': 'Email address is already verified.'},
+                status=status.HTTP_200_OK,
+            )
+
+        user.is_email_verified = True
+        user.save(update_fields=['is_email_verified'])
+
+        return Response(
+            {'message': 'Email verification successful.'},
+            status=status.HTTP_200_OK,
+        )
+
+
+class ResendVerificationView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = ResendVerificationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        email = serializer.validated_data['email']
+        user = User.objects.filter(email__iexact=email).first()
+
+        if (
+            user is not None
+            and user.is_active
+            and not user.is_email_verified
+        ):
+            send_verification_email(user, request=request)
+
+        return Response(
+            {
+                'message': (
+                    'If an eligible account exists for this email, '
+                    'a verification message has been sent.'
+                ),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class PasswordResetRequestView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = PasswordResetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        email = serializer.validated_data['email']
+        user = User.objects.filter(email__iexact=email).first()
+
+        if user is not None and user.is_active:
+            send_password_reset_email(user, request=request)
+
+        return Response(
+            {
+                'message': (
+                    'If an account exists for this email, '
+                    'password-reset instructions have been sent.'
+                ),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class PasswordResetConfirmView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = PasswordResetConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        user = serializer.validated_data['user']
+        new_password = serializer.validated_data['new_password']
+
+        user.set_password(new_password)
+        user.save(update_fields=['password'])
+
+        # Revoke all existing refresh tokens for this user.
+        for outstanding_token in OutstandingToken.objects.filter(user=user):
+            BlacklistedToken.objects.get_or_create(
+                token=outstanding_token
+            )
+
+        return Response(
+            {
+                'message': (
+                    'Password reset successful. '
+                    'Log in using the new password.'
+                ),
+            },
             status=status.HTTP_200_OK,
         )

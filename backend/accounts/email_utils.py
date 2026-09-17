@@ -1,0 +1,69 @@
+from django.conf import settings
+from django.contrib.auth.tokens import default_token_generator
+from django.core.mail import send_mail
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_encode
+
+from .tokens import email_verification_token_generator
+
+
+def build_api_url(request, path):
+    if request is not None:
+        return request.build_absolute_uri(path)
+
+    return f'http://127.0.0.1:8000{path}'
+
+
+def send_verification_email(user, request=None):
+    uid = urlsafe_base64_encode(force_bytes(user.pk))
+    token = email_verification_token_generator.make_token(user)
+    endpoint = build_api_url(request, '/api/auth/verify-email/')
+
+    message = (
+        f'Hello {user.username},\n\n'
+        'Your RoadAssist account was created successfully.\n'
+        'Verify your email before logging in.\n\n'
+        f'Development API endpoint: {endpoint}\n'
+        f'UID: {uid}\n'
+        f'Token: {token}\n\n'
+        'Submit the UID and token to the verification endpoint.\n'
+        'This verification information expires according to the '
+        'configured token timeout.\n\n'
+        'If you did not create this account, ignore this message.'
+    )
+
+    send_mail(
+        subject='Verify your RoadAssist email address',
+        message=message,
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        recipient_list=[user.email],
+        fail_silently=False,
+    )
+
+
+def send_password_reset_email(user, request=None):
+    uid = urlsafe_base64_encode(force_bytes(user.pk))
+    token = default_token_generator.make_token(user)
+    endpoint = build_api_url(
+        request,
+        '/api/auth/password-reset/confirm/',
+    )
+
+    message = (
+        f'Hello {user.username},\n\n'
+        'A password reset was requested for your RoadAssist account.\n\n'
+        f'Development API endpoint: {endpoint}\n'
+        f'UID: {uid}\n'
+        f'Token: {token}\n\n'
+        'Submit the UID, token, and a new password to the password-reset '
+        'confirmation endpoint.\n\n'
+        'If you did not request this reset, ignore this message.'
+    )
+
+    send_mail(
+        subject='Reset your RoadAssist password',
+        message=message,
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        recipient_list=[user.email],
+        fail_silently=False,
+    )

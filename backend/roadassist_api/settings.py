@@ -128,6 +128,7 @@ SIMPLE_JWT = {
     'ROTATE_REFRESH_TOKENS': False,
     'UPDATE_LAST_LOGIN': False,
     'AUTH_HEADER_TYPES': ('Bearer',),
+    'CHECK_REVOKE_TOKEN': True,
 }
 
 # Internationalization
@@ -158,3 +159,12 @@ EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
 CORS_ALLOW_ALL_ORIGINS = True
 
 AUTH_USER_MODEL = 'accounts.User'
+
+
+# Development-only email configuration.
+# Emails are printed in the server terminal and are not sent externally.
+EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+DEFAULT_FROM_EMAIL = 'noreply@roadassist.local'
+
+# Verification and password-reset tokens remain valid for 24 hours.
+PASSWORD_RESET_TIMEOUT = 60 * 60 * 24

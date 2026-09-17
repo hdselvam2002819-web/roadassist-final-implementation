@@ -1,11 +1,31 @@
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
+from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.utils.encoding import force_str
+from django.utils.http import urlsafe_base64_decode
 from rest_framework import serializers
 from rest_framework.exceptions import AuthenticationFailed
 
+from .tokens import email_verification_token_generator
+
 
 User = get_user_model()
+
+
+def get_user_from_uid(uid):
+    try:
+        user_id = force_str(urlsafe_base64_decode(uid))
+        return User.objects.get(pk=user_id)
+    except (
+        TypeError,
+        ValueError,
+        OverflowError,
+        UnicodeDecodeError,
+        DjangoValidationError,
+        User.DoesNotExist,
+    ):
+        return None
 
 
 class UserSerializer(serializers.ModelSerializer):
@@ -108,16 +128,14 @@ class RegisterSerializer(serializers.ModelSerializer):
         validated_data.pop('password_confirm')
         password = validated_data.pop('password')
 
-        user = User.objects.create_user(
+        return User.objects.create_user(
             password=password,
             is_email_verified=False,
             is_staff=False,
             is_superuser=False,
             **validated_data,
         )
-
-        return user
-
+    
 
 class LoginSerializer(serializers.Serializer):
     email = serializers.EmailField()
@@ -141,8 +159,11 @@ class LoginSerializer(serializers.Serializer):
                 'Invalid email or password.'
             )
 
-        # Phase 4A development-only decision:
-        # Email verification is not enforced until Phase 4A.2.
+        if not user.is_email_verified:
+            raise AuthenticationFailed(
+                'Email verification is required before login.'
+            )
+
         attrs['user'] = user
         return attrs
 
@@ -152,3 +173,95 @@ class LogoutSerializer(serializers.Serializer):
         write_only=True,
         trim_whitespace=False,
     )
+
+
+class VerifyEmailSerializer(serializers.Serializer):
+    uid = serializers.CharField()
+    token = serializers.CharField()
+
+    def validate(self, attrs):
+        user = get_user_from_uid(attrs.get('uid'))
+
+        if user is None or not user.is_active:
+            raise serializers.ValidationError({
+                'detail': 'Invalid or expired verification information.',
+            })
+
+        if user.is_email_verified:
+            attrs['user'] = user
+            attrs['already_verified'] = True
+            return attrs
+
+        if not email_verification_token_generator.check_token(
+            user,
+            attrs.get('token'),
+        ):
+            raise serializers.ValidationError({
+                'detail': 'Invalid or expired verification information.',
+            })
+
+        attrs['user'] = user
+        attrs['already_verified'] = False
+        return attrs
+
+
+class ResendVerificationSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+
+    def validate_email(self, value):
+        return value.strip().lower()
+
+
+class PasswordResetRequestSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+
+    def validate_email(self, value):
+        return value.strip().lower()
+
+
+class PasswordResetConfirmSerializer(serializers.Serializer):
+    uid = serializers.CharField()
+    token = serializers.CharField()
+    new_password = serializers.CharField(
+        write_only=True,
+        trim_whitespace=False,
+    )
+    new_password_confirm = serializers.CharField(
+        write_only=True,
+        trim_whitespace=False,
+    )
+
+    def validate(self, attrs):
+        user = get_user_from_uid(attrs.get('uid'))
+
+        if (
+            user is None
+            or not user.is_active
+            or not default_token_generator.check_token(
+                user,
+                attrs.get('token'),
+            )
+        ):
+            raise serializers.ValidationError({
+                'detail': 'Invalid or expired password-reset information.',
+            })
+
+        new_password = attrs.get('new_password')
+        new_password_confirm = attrs.get('new_password_confirm')
+
+        if new_password != new_password_confirm:
+            raise serializers.ValidationError({
+                'new_password_confirm': (
+                    'The two passwords do not match.'
+                ),
+            })
+
+        try:
+            validate_password(new_password, user=user)
+        except DjangoValidationError as error:
+            raise serializers.ValidationError({
+                'new_password': list(error.messages),
+            })
+
+        attrs['user'] = user
+        return attrs
