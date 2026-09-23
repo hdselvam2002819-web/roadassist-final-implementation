@@ -3,6 +3,7 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -20,6 +21,7 @@ from .serializers import (
     LogoutSerializer,
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
+    ProfileImageSerializer,
     RegisterSerializer,
     ResendVerificationSerializer,
     UserSerializer,
@@ -217,6 +219,75 @@ class PasswordResetConfirmView(APIView):
                     'Password reset successful. '
                     'Log in using the new password.'
                 ),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class ProfileImageView(APIView):
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def patch(self, request):
+        user = request.user
+
+        old_image_name = None
+        old_image_storage = None
+
+        if user.profile_image:
+            old_image_name = user.profile_image.name
+            old_image_storage = user.profile_image.storage
+
+        serializer = ProfileImageSerializer(
+            user,
+            data=request.data,
+        )
+        serializer.is_valid(raise_exception=True)
+
+        updated_user = serializer.save()
+        new_image_name = updated_user.profile_image.name
+
+        if (
+            old_image_name
+            and old_image_name != new_image_name
+            and old_image_storage is not None
+            and old_image_storage.exists(old_image_name)
+        ):
+            old_image_storage.delete(old_image_name)
+
+        return Response(
+            {
+                'message': 'Profile image updated successfully.',
+                'user': UserSerializer(updated_user).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    def delete(self, request):
+        user = request.user
+
+        if not user.profile_image:
+            return Response(
+                {
+                    'message': 'No profile image is currently set.',
+                    'user': UserSerializer(user).data,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        image_name = user.profile_image.name
+        image_storage = user.profile_image.storage
+
+        user.profile_image = None
+        user.save(update_fields=['profile_image'])
+
+        if image_storage.exists(image_name):
+            image_storage.delete(image_name)
+
+        return Response(
+            {
+                'message': 'Profile image removed successfully.',
+                'user': UserSerializer(user).data,
             },
             status=status.HTTP_200_OK,
         )

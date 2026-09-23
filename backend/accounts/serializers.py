@@ -6,7 +6,7 @@ from django.utils.encoding import force_str
 from django.utils.http import urlsafe_base64_decode
 from rest_framework import serializers
 from rest_framework.exceptions import AuthenticationFailed
-
+from PIL import Image, UnidentifiedImageError
 from .tokens import email_verification_token_generator
 
 
@@ -29,6 +29,11 @@ def get_user_from_uid(uid):
 
 
 class UserSerializer(serializers.ModelSerializer):
+    profile_image = serializers.ImageField(
+        read_only=True,
+        use_url=True,
+    )
+
     class Meta:
         model = User
         fields = (
@@ -38,6 +43,7 @@ class UserSerializer(serializers.ModelSerializer):
             'role',
             'phone_number',
             'is_email_verified',
+            'profile_image',
         )
         read_only_fields = fields
 
@@ -265,3 +271,45 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
 
         attrs['user'] = user
         return attrs
+
+
+class ProfileImageSerializer(serializers.ModelSerializer):
+    MAX_FILE_SIZE = 5 * 1024 * 1024
+    ALLOWED_FORMATS = {'JPEG', 'PNG', 'WEBP'}
+
+    profile_image = serializers.ImageField(
+        required=True,
+        allow_empty_file=False,
+        use_url=True,
+    )
+
+    class Meta:
+        model = User
+        fields = ('profile_image',)
+
+    def validate_profile_image(self, value):
+        if value.size > self.MAX_FILE_SIZE:
+            raise serializers.ValidationError(
+                'Profile image must not exceed 5 MB.'
+            )
+
+        try:
+            value.seek(0)
+
+            with Image.open(value) as image:
+                image_format = image.format
+                image.verify()
+
+        except (UnidentifiedImageError, OSError, ValueError):
+            raise serializers.ValidationError(
+                'Upload a valid JPG, PNG, or WEBP image.'
+            )
+        finally:
+            value.seek(0)
+
+        if image_format not in self.ALLOWED_FORMATS:
+            raise serializers.ValidationError(
+                'Only JPG, PNG, and WEBP images are allowed.'
+            )
+
+        return value

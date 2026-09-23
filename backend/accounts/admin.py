@@ -8,13 +8,13 @@ from .models import User
 class CustomUserAdmin(UserAdmin):
     fieldsets = UserAdmin.fieldsets + (
         ('RoadAssist account details', {
-            'fields': ('role', 'phone_number', 'is_email_verified'),
+            'fields': ('role', 'phone_number', 'is_email_verified', 'profile_image'),
         }),
     )
 
     add_fieldsets = UserAdmin.add_fieldsets + (
         ('RoadAssist account details', {
-            'fields': ('email', 'role', 'phone_number', 'is_email_verified'),
+            'fields': ('email', 'role', 'phone_number', 'is_email_verified', 'profile_image'),
         }),
     )
 

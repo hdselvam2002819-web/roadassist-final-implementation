@@ -7,6 +7,7 @@ from .views import (
     LogoutView,
     PasswordResetConfirmView,
     PasswordResetRequestView,
+    ProfileImageView,
     RegisterView,
     ResendVerificationView,
     VerifyEmailView,
@@ -20,6 +21,11 @@ urlpatterns = [
     path('register/', RegisterView.as_view(), name='register'),
     path('login/', LoginView.as_view(), name='login'),
     path('me/', CurrentUserView.as_view(), name='current-user'),
+    path(
+        'profile-image/',
+        ProfileImageView.as_view(),
+        name='profile-image',
+    ),
     path(
         'token/refresh/',
         TokenRefreshView.as_view(),

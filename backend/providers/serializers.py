@@ -25,6 +25,10 @@ class ProviderUserSummarySerializer(serializers.Serializer):
     username = serializers.CharField(read_only=True)
     email = serializers.EmailField(read_only=True)
     role = serializers.CharField(read_only=True)
+    profile_image = serializers.ImageField(
+        read_only=True,
+        use_url=True,
+    )
 
 
 class ProviderProfileSerializer(serializers.ModelSerializer):
