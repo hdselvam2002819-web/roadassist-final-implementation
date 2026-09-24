@@ -1,3 +1,4 @@
+import logging
 from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -13,6 +14,7 @@ from rest_framework_simplejwt.token_blacklist.models import (
 )
 
 from .email_utils import (
+    EmailDeliveryError,
     send_password_reset_email,
     send_verification_email,
 )
@@ -30,6 +32,7 @@ from .serializers import (
 
 
 User = get_user_model()
+logger = logging.getLogger(__name__)
 
 
 class RegisterView(APIView):
@@ -40,7 +43,29 @@ class RegisterView(APIView):
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
 
-        send_verification_email(user, request=request)
+        try:
+            send_verification_email(
+                user,
+                request=request,
+            )
+        except EmailDeliveryError:
+            logger.warning(
+                'Verification email delivery failed for newly '
+                'registered user id=%s.',
+                user.pk,
+            )
+
+            return Response(
+                {
+                    'message': (
+                        'Your account was created, but the '
+                        'verification email could not be delivered. '
+                        'Use resend verification and try again.'
+                    ),
+                    'user': UserSerializer(user).data,
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
 
         return Response(
             {
@@ -146,18 +171,32 @@ class ResendVerificationView(APIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
-        serializer = ResendVerificationSerializer(data=request.data)
+        serializer = ResendVerificationSerializer(
+            data=request.data
+        )
         serializer.is_valid(raise_exception=True)
 
         email = serializer.validated_data['email']
-        user = User.objects.filter(email__iexact=email).first()
+        user = User.objects.filter(
+            email__iexact=email
+        ).first()
 
         if (
             user is not None
             and user.is_active
             and not user.is_email_verified
         ):
-            send_verification_email(user, request=request)
+            try:
+                send_verification_email(
+                    user,
+                    request=request,
+                )
+            except EmailDeliveryError:
+                logger.warning(
+                    'Resend verification delivery failed for '
+                    'user id=%s.',
+                    user.pk,
+                )
 
         return Response(
             {
@@ -174,14 +213,28 @@ class PasswordResetRequestView(APIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
-        serializer = PasswordResetRequestSerializer(data=request.data)
+        serializer = PasswordResetRequestSerializer(
+            data=request.data
+        )
         serializer.is_valid(raise_exception=True)
 
         email = serializer.validated_data['email']
-        user = User.objects.filter(email__iexact=email).first()
+        user = User.objects.filter(
+            email__iexact=email
+        ).first()
 
         if user is not None and user.is_active:
-            send_password_reset_email(user, request=request)
+            try:
+                send_password_reset_email(
+                    user,
+                    request=request,
+                )
+            except EmailDeliveryError:
+                logger.warning(
+                    'Password-reset email delivery failed for '
+                    'user id=%s.',
+                    user.pk,
+                )
 
         return Response(
             {

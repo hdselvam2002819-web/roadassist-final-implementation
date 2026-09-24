@@ -152,22 +152,43 @@ MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
 
-# Email
-# https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
-
-EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
-
-
 # Development only: allow requests from any origin.
 CORS_ALLOW_ALL_ORIGINS = True
 
 AUTH_USER_MODEL = 'accounts.User'
 
+# SMTP email configuration.
+# Credentials are loaded from backend/.env and must never be committed.
+DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL')
 
-# Development-only email configuration.
-# Emails are printed in the server terminal and are not sent externally.
-EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
-DEFAULT_FROM_EMAIL = 'noreply@roadassist.local'
+MAILERS = {
+    'default': {
+        'BACKEND': (
+            'django.core.mail.backends.smtp.EmailBackend'
+        ),
+        'OPTIONS': {
+            'host': config('EMAIL_HOST'),
+            'port': config(
+                'EMAIL_PORT',
+                default=587,
+                cast=int,
+            ),
+            'username': config('EMAIL_HOST_USER'),
+            'password': config('EMAIL_HOST_PASSWORD'),
+            'use_tls': config(
+                'EMAIL_USE_TLS',
+                default=True,
+                cast=bool,
+            ),
+            'timeout': config(
+                'EMAIL_TIMEOUT',
+                default=10,
+                cast=int,
+            ),
+        },
+    },
+}
+
 
 # Verification and password-reset tokens remain valid for 24 hours.
 PASSWORD_RESET_TIMEOUT = 60 * 60 * 24
