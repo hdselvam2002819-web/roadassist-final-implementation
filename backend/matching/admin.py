@@ -12,9 +12,12 @@ class ProviderMatchAdmin(admin.ModelAdmin):
         'matched_capability',
         'distance_km',
         'match_score',
+        'response_status',
+        'responded_at',
         'created_at',
     )
     list_filter = (
+        'response_status',
         'service_request__issue_category',
         'matched_capability__vehicle_type',
         'created_at',
@@ -35,6 +38,8 @@ class ProviderMatchAdmin(admin.ModelAdmin):
         'matched_capability',
         'distance_km',
         'match_score',
+        'response_status',
+        'responded_at',
         'rank',
         'match_reason',
         'created_at',

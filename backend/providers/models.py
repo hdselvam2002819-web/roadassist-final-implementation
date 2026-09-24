@@ -126,6 +126,8 @@ class ProviderCapability(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
+        verbose_name = 'provider capability'
+        verbose_name_plural = 'provider capabilities'
         ordering = [
             'provider_profile__business_name',
             'issue_category__name',

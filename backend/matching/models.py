@@ -9,6 +9,12 @@ from service_requests.models import ServiceRequest
 
 
 class ProviderMatch(models.Model):
+    class ResponseStatus(models.TextChoices):
+        PENDING = 'pending', 'Pending'
+        ACCEPTED = 'accepted', 'Accepted'
+        REJECTED = 'rejected', 'Rejected'
+        CLOSED = 'closed', 'Closed'
+
     service_request = models.ForeignKey(
         ServiceRequest,
         on_delete=models.CASCADE,
@@ -41,9 +47,20 @@ class ProviderMatch(models.Model):
         validators=[MinValueValidator(1)],
     )
     match_reason = models.TextField()
+    response_status = models.CharField(
+        max_length=20,
+        choices=ResponseStatus.choices,
+        default=ResponseStatus.PENDING,
+    )
+    responded_at = models.DateTimeField(
+        blank=True,
+        null=True,
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
+        verbose_name = 'provider match'
+        verbose_name_plural = 'provider matches'
         ordering = ['service_request', 'rank']
         constraints = [
             models.UniqueConstraint(
@@ -81,6 +98,22 @@ class ProviderMatch(models.Model):
         ):
             errors['matched_capability'] = (
                 'The matched capability must belong to the selected provider.'
+            )
+
+        if (
+            self.response_status == self.ResponseStatus.PENDING
+            and self.responded_at is not None
+        ):
+            errors['responded_at'] = (
+                'A pending match must not have a response time.'
+            )
+
+        if (
+            self.response_status != self.ResponseStatus.PENDING
+            and self.responded_at is None
+        ):
+            errors['responded_at'] = (
+                'A responded or closed match must have a response time.'
             )
 
         if errors:

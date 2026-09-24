@@ -15,6 +15,9 @@ class ServiceRequestAdmin(admin.ModelAdmin):
         'status',
         'urgency_level',
         'requested_at',
+        'accepted_at',
+        'completed_at',
+        'cancelled_at',
         'created_at',
     )
     list_filter = (

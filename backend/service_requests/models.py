@@ -27,6 +27,10 @@ class ServiceRequest(models.Model):
         ON_THE_WAY = 'on_the_way', 'On the way'
         ARRIVED = 'arrived', 'Arrived'
         IN_PROGRESS = 'in_progress', 'In progress'
+        AWAITING_DRIVER_CONFIRMATION = (
+            'awaiting_driver_confirmation',
+            'Awaiting driver confirmation',
+        )
         COMPLETED = 'completed', 'Completed'
         CANCELLED = 'cancelled', 'Cancelled'
 
@@ -65,7 +69,7 @@ class ServiceRequest(models.Model):
         blank=True,
         null=True,
     )
-    breakdown_address = models.TextField()
+    breakdown_address = models.TextField(blank=True)
     breakdown_latitude = models.DecimalField(
         max_digits=9,
         decimal_places=6,
@@ -79,7 +83,7 @@ class ServiceRequest(models.Model):
         null=True,
     )
     status = models.CharField(
-        max_length=20,
+        max_length=30,
         choices=Status.choices,
         default=Status.REQUESTED,
     )
@@ -214,7 +218,7 @@ class RequestStatusHistory(models.Model):
         related_name='status_history',
     )
     status = models.CharField(
-        max_length=20,
+        max_length=30,
         choices=ServiceRequest.Status.choices,
     )
     changed_by = models.ForeignKey(
@@ -228,6 +232,8 @@ class RequestStatusHistory(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
+        verbose_name = 'request status history'
+        verbose_name_plural = 'request status histories'
         ordering = ['created_at']
 
     def __str__(self):
