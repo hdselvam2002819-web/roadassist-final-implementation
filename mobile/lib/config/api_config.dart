@@ -6,9 +6,32 @@ class ApiConfig {
     defaultValue: 'http://10.0.2.2:8000',
   );
 
+  // General API endpoint
   static const String healthEndpoint = '/api/health/';
 
+  // Authentication endpoints
+  static const String registerEndpoint = '/api/auth/register/';
+  static const String loginEndpoint = '/api/auth/login/';
+  static const String meEndpoint = '/api/auth/me/';
+  static const String tokenRefreshEndpoint = '/api/auth/token/refresh/';
+  static const String logoutEndpoint = '/api/auth/logout/';
+
+  // Email verification endpoints
+  static const String verifyEmailEndpoint = '/api/auth/verify-email/';
+  static const String resendVerificationEndpoint =
+      '/api/auth/resend-verification/';
+
+  // Password reset endpoints
+  static const String passwordResetRequestEndpoint =
+      '/api/auth/password-reset/request/';
+  static const String passwordResetConfirmEndpoint =
+      '/api/auth/password-reset/confirm/';
+
+  // Profile image endpoint
+  static const String profileImageEndpoint = '/api/auth/profile-image/';
+
+  // Network timeouts
   static const Duration connectTimeout = Duration(seconds: 10);
-  static const Duration receiveTimeout = Duration(seconds: 10);
+  static const Duration receiveTimeout = Duration(seconds: 30);
   static const Duration sendTimeout = Duration(seconds: 10);
 }
