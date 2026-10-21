@@ -30,6 +30,22 @@ class ApiConfig {
   // Profile image endpoint
   static const String profileImageEndpoint = '/api/auth/profile-image/';
 
+  // Public endpoints must not receive a stored access token.
+  static const Set<String> _publicEndpoints = {
+    healthEndpoint,
+    registerEndpoint,
+    loginEndpoint,
+    tokenRefreshEndpoint,
+    verifyEmailEndpoint,
+    resendVerificationEndpoint,
+    passwordResetRequestEndpoint,
+    passwordResetConfirmEndpoint,
+  };
+
+  static bool isPublicEndpoint(String path) {
+    return _publicEndpoints.contains(path);
+  }
+
   // Network timeouts
   static const Duration connectTimeout = Duration(seconds: 10);
   static const Duration receiveTimeout = Duration(seconds: 30);

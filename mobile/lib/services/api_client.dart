@@ -22,6 +22,14 @@ class ApiClient {
     _dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
+          final requestPath = options.uri.path;
+
+          if (ApiConfig.isPublicEndpoint(requestPath)) {
+            options.headers.remove('Authorization');
+            handler.next(options);
+            return;
+          }
+
           final accessToken = await _tokenStorage.readAccessToken();
 
           if (accessToken != null && accessToken.trim().isNotEmpty) {
@@ -84,10 +92,7 @@ class ApiClient {
       debugPrint(
         'API diagnostic: '
         'type=${error.type}, '
-        'uri=${error.requestOptions.uri}, '
-        'baseUrl=${error.requestOptions.baseUrl}, '
-        'message=${error.message}, '
-        'error=${error.error}',
+        'status=${error.response?.statusCode}',
       );
 
       throw _mapDioException(error);
@@ -132,6 +137,7 @@ class ApiClient {
               _firstFieldError(fieldErrors) ??
               'Please check the information and try again.',
           fieldErrors: fieldErrors,
+          statusCode: statusCode,
         );
 
       case 401:
@@ -140,20 +146,29 @@ class ApiClient {
 
         if (authenticationMessage != null &&
             !authenticationMessage.toLowerCase().contains('token')) {
-          return ApiException(authenticationMessage, fieldErrors: fieldErrors);
+          return ApiException(
+            authenticationMessage,
+            fieldErrors: fieldErrors,
+            statusCode: statusCode,
+          );
         }
 
-        return const ApiException(
+        return ApiException(
           'Your session has expired. Please sign in again.',
+          statusCode: statusCode,
         );
 
       case 403:
-        return const ApiException(
+        return ApiException(
           'You do not have permission to perform this action.',
+          statusCode: statusCode,
         );
 
       case 404:
-        return const ApiException('The requested information was not found.');
+        return ApiException(
+          'The requested information was not found.',
+          statusCode: statusCode,
+        );
 
       case 409:
         return ApiException(
@@ -161,21 +176,30 @@ class ApiClient {
               _firstFieldError(fieldErrors) ??
               'This action conflicts with the current status.',
           fieldErrors: fieldErrors,
+          statusCode: statusCode,
         );
 
       default:
         if (statusCode == 503 && backendMessage != null) {
-          return ApiException(backendMessage, fieldErrors: fieldErrors);
-        }
-
-        if (statusCode != null && statusCode >= 500) {
-          return const ApiException(
-            'The server is temporarily unavailable. '
-            'Please try again.',
+          return ApiException(
+            backendMessage,
+            fieldErrors: fieldErrors,
+            statusCode: statusCode,
           );
         }
 
-        return const ApiException('The request could not be completed.');
+        if (statusCode != null && statusCode >= 500) {
+          return ApiException(
+            'The server is temporarily unavailable. '
+            'Please try again.',
+            statusCode: statusCode,
+          );
+        }
+
+        return ApiException(
+          'The request could not be completed.',
+          statusCode: statusCode,
+        );
     }
   }
 

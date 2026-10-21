@@ -39,5 +39,19 @@ void main() {
 
       expect(exception.firstErrorFor('username'), isNull);
     });
+
+    test('ApiException preserves an HTTP status code', () {
+      const exception = ApiException(
+        'Your account was created, but email delivery failed.',
+        statusCode: 503,
+      );
+
+      expect(exception.statusCode, 503);
+      expect(
+        exception.userMessage,
+        'Your account was created, but email delivery failed.',
+      );
+      expect(exception.fieldErrors, isEmpty);
+    });
   });
 }

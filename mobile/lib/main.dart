@@ -16,8 +16,15 @@ void main() {
   final authService = AuthService(apiClient, tokenStorage);
 
   runApp(
-    ChangeNotifierProvider(
-      create: (_) => SessionController(authService),
+    MultiProvider(
+      providers: [
+        Provider<AuthService>.value(
+          value: authService,
+        ),
+        ChangeNotifierProvider<SessionController>(
+          create: (_) => SessionController(authService),
+        ),
+      ],
       child: const RoadAssistApp(),
     ),
   );

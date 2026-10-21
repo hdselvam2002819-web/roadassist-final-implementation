@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../state/session_controller.dart';
+import 'register_screen.dart';
+import 'email_verification_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -12,6 +14,8 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
+
+  final _emailFieldKey = GlobalKey<FormFieldState<String>>();
 
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
@@ -32,7 +36,9 @@ class _LoginScreenState extends State<LoginScreen> {
       return 'Please enter your email address.';
     }
 
-    if (!email.contains('@') || !email.contains('.')) {
+    final emailPattern = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+
+    if (!emailPattern.hasMatch(email)) {
       return 'Please enter a valid email address.';
     }
 
@@ -45,6 +51,31 @@ class _LoginScreenState extends State<LoginScreen> {
     }
 
     return null;
+  }
+
+  void _openEmailVerificationRecovery() {
+    final session = context.read<SessionController>();
+
+    if (session.isLoading) {
+      return;
+    }
+
+    final isEmailValid = _emailFieldKey.currentState?.validate() ?? false;
+
+    if (!isEmailValid) {
+      return;
+    }
+
+    final email = _emailController.text.trim();
+
+    session.clearError();
+    FocusScope.of(context).unfocus();
+
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => EmailVerificationScreen(email: email),
+      ),
+    );
   }
 
   Future<void> _submitLogin() async {
@@ -103,6 +134,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     const SizedBox(height: 36),
 
                     TextFormField(
+                      key: _emailFieldKey,
                       controller: _emailController,
                       keyboardType: TextInputType.emailAddress,
                       autofillHints: const [AutofillHints.email],
@@ -157,6 +189,18 @@ class _LoginScreenState extends State<LoginScreen> {
                                 // Gate 5B.5 will connect this.
                               },
                         child: const Text('Forgot password?'),
+                      ),
+                    ),
+
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        key: const Key('login_verification_recovery_button'),
+                        onPressed: session.isLoading
+                            ? null
+                            : _openEmailVerificationRecovery,
+                        icon: const Icon(Icons.mark_email_unread_outlined),
+                        label: const Text('Need to verify your email?'),
                       ),
                     ),
 
@@ -216,7 +260,12 @@ class _LoginScreenState extends State<LoginScreen> {
                           onPressed: session.isLoading
                               ? null
                               : () {
-                                  // Gate 5B.4 will connect this.
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      builder: (context) =>
+                                          const RegisterScreen(),
+                                    ),
+                                  );
                                 },
                           child: const Text('Register'),
                         ),
