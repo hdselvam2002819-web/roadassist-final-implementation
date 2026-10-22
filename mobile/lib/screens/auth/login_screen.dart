@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../state/session_controller.dart';
 import 'register_screen.dart';
 import 'email_verification_screen.dart';
+import 'forgot_password_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -51,6 +52,37 @@ class _LoginScreenState extends State<LoginScreen> {
     }
 
     return null;
+  }
+
+  Future<void> _openForgotPassword() async {
+    final session = context.read<SessionController>();
+
+    if (session.isLoading) {
+      return;
+    }
+
+    final initialEmail = _emailController.text.trim();
+
+    session.clearError();
+    FocusScope.of(context).unfocus();
+
+    final didReset = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (context) => ForgotPasswordScreen(initialEmail: initialEmail),
+      ),
+    );
+
+    if (!mounted || didReset != true) {
+      return;
+    }
+
+    _passwordController.clear();
+
+    setState(() {
+      _obscurePassword = true;
+    });
+
+    session.clearError();
   }
 
   void _openEmailVerificationRecovery() {
@@ -183,11 +215,10 @@ class _LoginScreenState extends State<LoginScreen> {
                     Align(
                       alignment: Alignment.centerRight,
                       child: TextButton(
+                        key: const Key('login_forgot_password_button'),
                         onPressed: session.isLoading
                             ? null
-                            : () {
-                                // Gate 5B.5 will connect this.
-                              },
+                            : _openForgotPassword,
                         child: const Text('Forgot password?'),
                       ),
                     ),

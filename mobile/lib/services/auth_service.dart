@@ -4,6 +4,16 @@ import 'api_client.dart';
 import 'api_exception.dart';
 import 'token_storage_service.dart';
 
+class PasswordResetResult {
+  const PasswordResetResult({
+    required this.message,
+    required this.localTokensCleared,
+  });
+
+  final String message;
+  final bool localTokensCleared;
+}
+
 class AuthService {
   AuthService(this._apiClient, this._tokenStorage);
 
@@ -113,7 +123,7 @@ class AuthService {
     return _messageFromResponse(response.data);
   }
 
-  Future<String> confirmPasswordReset({
+  Future<PasswordResetResult> confirmPasswordReset({
     required String uid,
     required String token,
     required String newPassword,
@@ -129,9 +139,32 @@ class AuthService {
       },
     );
 
-    await _tokenStorage.clearTokens();
+    if (response.statusCode != 200) {
+      throw ApiException(
+        'The server did not confirm the password-reset result.',
+        statusCode: response.statusCode,
+      );
+    }
 
-    return _messageFromResponse(response.data);
+    var message = 'Password reset successful. Log in using the new password.';
+
+    try {
+      final parsedMessage = _messageFromResponse(response.data);
+
+      if (parsedMessage.trim().isNotEmpty) {
+        message = parsedMessage;
+      }
+    } catch (_) {
+      // HTTP 200 already confirmed the password reset.
+      // A display-message parsing error must not change that outcome.
+    }
+
+    final localTokensCleared = await retryPasswordResetTokenCleanup();
+
+    return PasswordResetResult(
+      message: message,
+      localTokensCleared: localTokensCleared,
+    );
   }
 
   Map<String, dynamic> _responseMap(dynamic data) {
@@ -151,5 +184,14 @@ class AuthService {
     }
 
     throw const ApiException('The server returned an unexpected response.');
+  }
+
+  Future<bool> retryPasswordResetTokenCleanup() async {
+    try {
+      await _tokenStorage.clearTokens();
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 }

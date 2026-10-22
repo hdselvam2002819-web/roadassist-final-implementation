@@ -7,6 +7,7 @@ import 'package:roadassist_mobile/services/api_client.dart';
 import 'package:roadassist_mobile/services/auth_service.dart';
 import 'package:roadassist_mobile/services/token_storage_service.dart';
 import 'package:roadassist_mobile/state/session_controller.dart';
+import 'package:roadassist_mobile/screens/auth/forgot_password_screen.dart';
 
 void main() {
   Widget buildLoginScreen() {
@@ -108,4 +109,73 @@ void main() {
 
     expect(find.byType(EmailVerificationScreen), findsNothing);
   });
+
+  testWidgets(
+    'forgot password opens with empty login fields and returns to same login',
+    (tester) async {
+      await tester.pumpWidget(buildLoginScreen());
+
+      expect(find.text('Forgot password?'), findsOneWidget);
+
+      final originalLoginState = tester.state(find.byType(LoginScreen));
+
+      final forgotButton = find.byKey(
+        const Key('login_forgot_password_button'),
+      );
+
+      await tester.ensureVisible(forgotButton);
+      await tester.tap(forgotButton);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ForgotPasswordScreen), findsOneWidget);
+
+      final emailField = tester.widget<TextFormField>(
+        find.byKey(const Key('forgot_password_email_field')),
+      );
+
+      expect(emailField.controller!.text, isEmpty);
+
+      expect(find.text('Please enter your password.'), findsNothing);
+
+      final backButton = find.byKey(const Key('forgot_password_back_button'));
+
+      await tester.ensureVisible(backButton);
+      await tester.tap(backButton);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ForgotPasswordScreen), findsNothing);
+
+      expect(find.byType(LoginScreen), findsOneWidget);
+
+      expect(tester.state(find.byType(LoginScreen)), same(originalLoginState));
+    },
+  );
+
+  for (final enteredEmail in ['  driver@example.com  ', 'name@.test']) {
+    testWidgets('forgot password prefills login email: $enteredEmail', (
+      tester,
+    ) async {
+      await tester.pumpWidget(buildLoginScreen());
+
+      await tester.enterText(find.byType(TextFormField).first, enteredEmail);
+
+      final forgotButton = find.byKey(
+        const Key('login_forgot_password_button'),
+      );
+
+      await tester.ensureVisible(forgotButton);
+      await tester.tap(forgotButton);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ForgotPasswordScreen), findsOneWidget);
+
+      final emailField = tester.widget<TextFormField>(
+        find.byKey(const Key('forgot_password_email_field')),
+      );
+
+      expect(emailField.controller!.text, enteredEmail.trim());
+
+      expect(find.text('Please enter your password.'), findsNothing);
+    });
+  }
 }
