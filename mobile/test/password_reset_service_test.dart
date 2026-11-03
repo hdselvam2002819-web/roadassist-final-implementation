@@ -4,13 +4,44 @@ import 'package:roadassist_mobile/config/api_config.dart';
 import 'package:roadassist_mobile/services/api_client.dart';
 import 'package:roadassist_mobile/services/api_exception.dart';
 import 'package:roadassist_mobile/services/auth_service.dart';
+import 'package:roadassist_mobile/services/session_token_coordinator.dart';
 import 'package:roadassist_mobile/services/token_storage_service.dart';
 
 const _message = 'Password reset successful. Log in using the new password.';
 
 class _TestStorage extends TokenStorageService {
   bool failCleanup = false;
+  bool failMarkerWrite = false;
+  bool restorationSuppressed = false;
+
   int cleanupCalls = 0;
+
+  String? accessToken = 'fixture-access';
+  String? refreshToken = 'fixture-refresh';
+
+  @override
+  Future<String?> readAccessToken() async {
+    return accessToken;
+  }
+
+  @override
+  Future<String?> readRefreshToken() async {
+    return refreshToken;
+  }
+
+  @override
+  Future<bool> readRestorationSuppressed() async {
+    return restorationSuppressed;
+  }
+
+  @override
+  Future<void> writeRestorationSuppressed(bool suppressed) async {
+    if (failMarkerWrite) {
+      throw StateError('Simulated marker-write failure.');
+    }
+
+    restorationSuppressed = suppressed;
+  }
 
   @override
   Future<void> clearTokens() async {
@@ -19,6 +50,9 @@ class _TestStorage extends TokenStorageService {
     if (failCleanup) {
       throw StateError('Simulated cleanup failure.');
     }
+
+    accessToken = null;
+    refreshToken = null;
   }
 }
 
@@ -156,5 +190,35 @@ void main() {
     expect(result.message, _message);
     expect(result.localTokensCleared, isTrue);
     expect(storage.cleanupCalls, 1);
+  });
+
+  test('marker failure prevents password-reset confirmation request', () async {
+    final storage = _TestStorage()..failMarkerWrite = true;
+    final api = _TestApiClient(storage);
+    final service = AuthService(api, storage);
+
+    await expectLater(
+      _confirm(service),
+      throwsA(isA<SessionStorageException>()),
+    );
+
+    expect(api.requests, 0);
+    expect(storage.cleanupCalls, 0);
+    expect(storage.accessToken, 'fixture-access');
+    expect(storage.refreshToken, 'fixture-refresh');
+  });
+
+  test('cleanup failure keeps restoration suppressed', () async {
+    final storage = _TestStorage()..failCleanup = true;
+    final api = _TestApiClient(storage);
+    final service = AuthService(api, storage);
+
+    final result = await _confirm(service);
+
+    expect(result.localTokensCleared, isFalse);
+    expect(storage.restorationSuppressed, isTrue);
+    expect(storage.accessToken, 'fixture-access');
+    expect(storage.refreshToken, 'fixture-refresh');
+    expect(api.requests, 1);
   });
 }

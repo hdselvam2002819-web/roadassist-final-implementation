@@ -46,6 +46,14 @@ class ApiConfig {
     return _publicEndpoints.contains(path);
   }
 
+  // Only explicitly approved protected GET endpoints may
+  // receive automatic JWT renewal and one bounded retry.
+  static const Set<String> _autoRefreshGetEndpoints = {meEndpoint};
+
+  static bool isAutoRefreshGetEndpoint(String path) {
+    return _autoRefreshGetEndpoints.contains(path);
+  }
+
   // Network timeouts
   static const Duration connectTimeout = Duration(seconds: 10);
   static const Duration receiveTimeout = Duration(seconds: 30);

@@ -1,10 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'config/app_theme.dart';
 import 'screens/auth/login_screen.dart';
+import 'screens/shared/startup_screen.dart';
 import 'services/api_client.dart';
 import 'services/auth_service.dart';
+import 'services/session_token_coordinator.dart';
 import 'services/token_storage_service.dart';
 import 'state/session_controller.dart';
 
@@ -14,15 +18,20 @@ void main() {
   const tokenStorage = TokenStorageService();
   final apiClient = ApiClient(tokenStorage);
   final authService = AuthService(apiClient, tokenStorage);
+  final sessionController = SessionController(authService);
+
+  apiClient.setRuntimeRenewalCallback(
+    sessionController.renewAuthenticatedSession,
+  );
+
+  unawaited(sessionController.restoreSession());
 
   runApp(
     MultiProvider(
       providers: [
-        Provider<AuthService>.value(
-          value: authService,
-        ),
+        Provider<AuthService>.value(value: authService),
         ChangeNotifierProvider<SessionController>(
-          create: (_) => SessionController(authService),
+          create: (_) => sessionController,
         ),
       ],
       child: const RoadAssistApp(),
@@ -47,21 +56,146 @@ class RoadAssistApp extends StatelessWidget {
 class SessionGate extends StatelessWidget {
   const SessionGate({super.key});
 
-  @override
-  Widget build(BuildContext context) {
-    final session = context.watch<SessionController>();
+  bool _isRecoveryStatus(SessionStatus status) {
+    return status == SessionStatus.temporaryFailure ||
+        status == SessionStatus.storageFailure ||
+        status == SessionStatus.suppressed;
+  }
 
-    if (!session.isAuthenticated) {
-      return const LoginScreen();
+  Future<void> _handleLogout(
+    SessionController session, {
+    required Object expectedUser,
+  }) async {
+    if (!session.isAuthenticated ||
+        !identical(session.currentUser, expectedUser) ||
+        session.isLoading ||
+        session.isLoggingOut) {
+      return;
     }
 
+    try {
+      // Authentication is invalidated synchronously in logout().
+      await session.logout();
+    } on ObsoleteSessionOperation {
+      // Another lifecycle owns the session.
+    } catch (_) {
+      // Keep the controller's sanitized outcome visible.
+      // Never display or log raw exceptions or credentials.
+    }
+  }
+
+  Future<void> _handleDeviceCleanupRetry(
+    SessionController session, {
+    required SessionLogoutResult expectedResult,
+  }) async {
+    if (session.isAuthenticated ||
+        session.isLoading ||
+        session.isLoggingOut ||
+        !session.canRetryLogoutCleanup ||
+        !identical(session.logoutResult, expectedResult)) {
+      return;
+    }
+
+    try {
+      await session.retryLogoutCleanup();
+    } on ObsoleteSessionOperation {
+      // Never retry against a newer lifecycle.
+    } catch (_) {
+      // Preserve the controller's safe recovery state.
+    }
+  }
+
+  Future<void> _handleSessionRetry(SessionController session) async {
+    if (session.isAuthenticated ||
+        session.isLoading ||
+        session.isLoggingOut ||
+        session.canRetryLogoutCleanup) {
+      return;
+    }
+
+    if (session.status != SessionStatus.temporaryFailure &&
+        session.status != SessionStatus.storageFailure) {
+      return;
+    }
+
+    try {
+      await session.restoreSession();
+    } on ObsoleteSessionOperation {
+      // A newer session operation owns the result.
+    } catch (_) {
+      // Do not expose internal exception information.
+    }
+  }
+
+  void _handleUseLogin(SessionController session) {
+    if (session.isAuthenticated ||
+        session.isLoading ||
+        session.isLoggingOut ||
+        session.canRetryLogoutCleanup ||
+        !_isRecoveryStatus(session.status)) {
+      return;
+    }
+
+    session.showLogin();
+  }
+
+  String _deviceCleanupMessage(SessionLogoutResult result) {
+    if (result.localOutcome == LocalLogoutOutcome.credentialsRemain) {
+      return 'Some saved sign-in data remains on this device. '
+          'Automatic sign-in is blocked. '
+          'Tap Retry Device Cleanup. '
+          'You cannot sign in again until device cleanup is verified.';
+    }
+
+    return 'We could not verify device sign-out. '
+        'Saved sign-in data may remain. '
+        'Automatic sign-in is blocked in this running app, '
+        'but protection after restarting the app could not be confirmed. '
+        'Tap Retry Device Cleanup before closing the app.';
+  }
+
+  Widget _buildAuthenticatedContent(
+    BuildContext context,
+    SessionController session,
+  ) {
     final user = session.currentUser!;
 
+    final roleLabel = switch (user.role) {
+      'driver' => 'Driver',
+      'provider' => 'Provider',
+      'admin' => 'Admin',
+      _ => user.role,
+    };
+
     return Scaffold(
-      appBar: AppBar(title: const Text('RoadAssist')),
+      appBar: AppBar(
+        title: const Text('RoadAssist'),
+        automaticallyImplyLeading: false,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: TextButton.icon(
+              key: const Key('authenticated_logout_button'),
+              onPressed: session.isLoading || session.isLoggingOut
+                  ? null
+                  : () => unawaited(_handleLogout(session, expectedUser: user)),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                foregroundColor: Theme.of(context).colorScheme.onSurface,
+                textStyle: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              icon: const Icon(Icons.logout),
+              label: const Text('Logout'),
+            ),
+          ),
+        ],
+      ),
       body: SafeArea(
         child: Center(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -80,12 +214,62 @@ class SessionGate extends StatelessWidget {
                 const SizedBox(height: 12),
                 Text('Welcome, ${user.username}', textAlign: TextAlign.center),
                 const SizedBox(height: 8),
-                Text('Role: ${user.role}', textAlign: TextAlign.center),
+                Text('Role: $roleLabel', textAlign: TextAlign.center),
               ],
             ),
           ),
         ),
       ),
     );
+  }
+
+  Widget _buildContent(BuildContext context, SessionController session) {
+    if (session.status == SessionStatus.checking) {
+      return StartupScreen(
+        message: session.isLoggingOut
+            ? 'Signing out…'
+            : 'Checking saved session...',
+        isChecking: true,
+      );
+    }
+
+    final logoutResult = session.logoutResult;
+
+    if (session.canRetryLogoutCleanup && logoutResult != null) {
+      return StartupScreen(
+        message: _deviceCleanupMessage(logoutResult),
+        retryLabel: 'Retry Device Cleanup',
+        onRetry: () => unawaited(
+          _handleDeviceCleanupRetry(session, expectedResult: logoutResult),
+        ),
+      );
+    }
+
+    if (_isRecoveryStatus(session.status)) {
+      return StartupScreen(
+        message:
+            session.errorMessage ??
+            'The saved session could not be checked safely.',
+        onRetry: session.status == SessionStatus.suppressed
+            ? null
+            : () => unawaited(_handleSessionRetry(session)),
+        onUseLogin: () => _handleUseLogin(session),
+      );
+    }
+
+    if (!session.isAuthenticated) {
+      return const LoginScreen();
+    }
+
+    return _buildAuthenticatedContent(context, session);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final session = context.watch<SessionController>();
+
+    final blockBack = session.isLoggingOut || session.canRetryLogoutCleanup;
+
+    return PopScope(canPop: !blockBack, child: _buildContent(context, session));
   }
 }

@@ -129,9 +129,47 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
+  String _logoutNoticeText(SessionLogoutResult result) {
+    if (result.remoteRevocationConfirmed) {
+      return 'Signed out on this device. '
+          'The server confirmed revocation of this session\'s refresh token.';
+    }
+
+    return 'Signed out on this device. '
+        'Server sign-out could not be confirmed.';
+  }
+
   @override
   Widget build(BuildContext context) {
     final session = context.watch<SessionController>();
+    final colors = Theme.of(context).colorScheme;
+
+    final logout = session.logoutResult;
+    final isLogoutNotice = logout != null && logout.localCleanupVerified;
+
+    final confirmedLogout = isLogoutNotice && logout.remoteRevocationConfirmed;
+
+    final messageText = isLogoutNotice
+        ? _logoutNoticeText(logout)
+        : session.errorMessage;
+
+    final messageBackground = isLogoutNotice
+        ? confirmedLogout
+              ? colors.primaryContainer
+              : colors.tertiaryContainer
+        : colors.errorContainer;
+
+    final messageForeground = isLogoutNotice
+        ? confirmedLogout
+              ? colors.onPrimaryContainer
+              : colors.onTertiaryContainer
+        : colors.onErrorContainer;
+
+    final messageIcon = isLogoutNotice
+        ? confirmedLogout
+              ? Icons.check_circle_outline
+              : Icons.info_outline
+        : Icons.error_outline;
 
     return Scaffold(
       body: SafeArea(
@@ -237,33 +275,37 @@ class _LoginScreenState extends State<LoginScreen> {
 
                     if (session.errorMessage != null) ...[
                       const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: Theme.of(context).colorScheme.errorContainer,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Icon(
-                              Icons.error_outline,
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onErrorContainer,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                session.errorMessage!,
-                                style: TextStyle(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onErrorContainer,
+                      Semantics(
+                        liveRegion: true,
+                        child: Container(
+                          key: Key(
+                            isLogoutNotice
+                                ? 'login_logout_notice'
+                                : 'login_error_message',
+                          ),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: messageBackground,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              ExcludeSemantics(
+                                child: Icon(
+                                  messageIcon,
+                                  color: messageForeground,
                                 ),
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  messageText!,
+                                  style: TextStyle(color: messageForeground),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ],
@@ -283,11 +325,19 @@ class _LoginScreenState extends State<LoginScreen> {
 
                     const SizedBox(height: 20),
 
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      runSpacing: 4,
                       children: [
-                        const Text('Don\'t have an account?'),
+                        const Text(
+                          'Don\'t have an account?',
+                          textAlign: TextAlign.center,
+                        ),
                         TextButton(
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                          ),
                           onPressed: session.isLoading
                               ? null
                               : () {

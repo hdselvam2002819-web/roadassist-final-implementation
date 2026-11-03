@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../services/api_exception.dart';
 import '../../services/auth_service.dart';
+import '../../services/session_token_coordinator.dart';
 
 class ResetPasswordScreen extends StatefulWidget {
   const ResetPasswordScreen({super.key});
@@ -154,6 +155,16 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
         _obscureToken = true;
         _obscurePassword = true;
         _obscureConfirm = true;
+      });
+    } on SessionStorageException {
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _errorMessage =
+            'This device could not safely prepare saved sign-in data. '
+            'The password-reset request was not sent. Please retry.';
       });
     } on ApiException catch (error) {
       if (!mounted) {
