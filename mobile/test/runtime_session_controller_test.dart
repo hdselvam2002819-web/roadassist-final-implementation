@@ -8,7 +8,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:roadassist_mobile/config/api_config.dart';
 import 'package:roadassist_mobile/main.dart';
+import 'package:roadassist_mobile/screens/admin/admin_info_screen.dart';
 import 'package:roadassist_mobile/screens/auth/login_screen.dart';
+import 'package:roadassist_mobile/screens/driver/driver_home_screen.dart';
+import 'package:roadassist_mobile/screens/provider/provider_home_screen.dart';
 import 'package:roadassist_mobile/screens/shared/startup_screen.dart';
 import 'package:roadassist_mobile/services/api_client.dart';
 import 'package:roadassist_mobile/services/api_exception.dart';
@@ -469,6 +472,39 @@ Widget _buildGate(_Harness h) {
   );
 }
 
+void _expectNoAuthenticatedContent() {
+  expect(find.byType(DriverHomeScreen), findsNothing);
+  expect(find.byType(ProviderHomeScreen), findsNothing);
+  expect(find.byType(AdminInfoScreen), findsNothing);
+
+  expect(find.byKey(const Key('driver_home_content')), findsNothing);
+  expect(find.byKey(const Key('provider_home_content')), findsNothing);
+  expect(find.byKey(const Key('admin_info_content')), findsNothing);
+  expect(find.byKey(const Key('unsupported_account_content')), findsNothing);
+
+  expect(find.byKey(const Key('authenticated_logout_button')), findsNothing);
+}
+
+void _expectDriverDestination() {
+  expect(find.byType(DriverHomeScreen), findsOneWidget);
+  expect(find.byKey(const Key('driver_home_content')), findsOneWidget);
+  expect(find.byKey(const Key('driver_home_heading')), findsOneWidget);
+  expect(find.byKey(const Key('driver_home_welcome')), findsOneWidget);
+  expect(find.byKey(const Key('driver_home_account_type')), findsOneWidget);
+
+  expect(find.text('Driver home'), findsOneWidget);
+  expect(find.text('Driver account'), findsOneWidget);
+
+  expect(find.byType(ProviderHomeScreen), findsNothing);
+  expect(find.byType(AdminInfoScreen), findsNothing);
+  expect(find.byKey(const Key('provider_home_content')), findsNothing);
+  expect(find.byKey(const Key('admin_info_content')), findsNothing);
+  expect(find.byKey(const Key('unsupported_account_content')), findsNothing);
+
+  expect(find.byType(LoginScreen), findsNothing);
+  expect(find.byKey(const Key('authenticated_logout_button')), findsOneWidget);
+}
+
 void _expectSignedOut(_Harness h) {
   expect(h.session.isAuthenticated, isFalse);
   expect(h.session.currentUser, isNull);
@@ -771,7 +807,8 @@ void main() {
         await tester.pumpWidget(_buildGate(h));
         await tester.pump();
 
-        expect(find.text('Login successful'), findsOneWidget);
+        _expectDriverDestination();
+        expect(find.text('Welcome, fictional_user_1'), findsOneWidget);
 
         final version = h.tokens.version;
         late final _Gate cleanup;
@@ -814,7 +851,7 @@ void main() {
 
         expect(find.byType(StartupScreen), findsOneWidget);
         expect(find.byType(CircularProgressIndicator), findsOneWidget);
-        expect(find.text('Login successful'), findsNothing);
+        _expectNoAuthenticatedContent();
         expect(find.byType(LoginScreen), findsNothing);
 
         // Cleanup already invalidated this lifecycle. A later callback
@@ -835,7 +872,7 @@ void main() {
 
         _expectSignedOut(h);
         expect(find.byType(LoginScreen), findsOneWidget);
-        expect(find.text('Login successful'), findsNothing);
+        _expectNoAuthenticatedContent();
 
         expect(h.storage.clearCalls, 1);
         expect(h.callsAt(ApiConfig.tokenRefreshEndpoint).length, 1);

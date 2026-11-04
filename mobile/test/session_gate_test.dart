@@ -4,8 +4,12 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:roadassist_mobile/config/api_config.dart';
 import 'package:roadassist_mobile/main.dart';
+import 'package:roadassist_mobile/screens/admin/admin_info_screen.dart';
 import 'package:roadassist_mobile/screens/auth/login_screen.dart';
+import 'package:roadassist_mobile/screens/driver/driver_home_screen.dart';
+import 'package:roadassist_mobile/screens/provider/provider_home_screen.dart';
 import 'package:roadassist_mobile/screens/shared/startup_screen.dart';
 import 'package:roadassist_mobile/services/api_client.dart';
 import 'package:roadassist_mobile/services/api_exception.dart';
@@ -54,7 +58,26 @@ class _TestApiClient extends ApiClient {
 
   Completer<void>? validationPause;
   ApiException? validationFailure;
+  ApiException? refreshFailure;
   int validationCalls = 0;
+  int refreshCalls = 0;
+
+  @override
+  Future<Response<dynamic>> post(String path, {Object? data}) async {
+    if (path != ApiConfig.tokenRefreshEndpoint) {
+      throw StateError('Unexpected POST in SessionGate test.');
+    }
+
+    refreshCalls++;
+
+    final failure = refreshFailure;
+
+    if (failure == null) {
+      throw StateError('A refresh response was not configured for this test.');
+    }
+
+    throw failure;
+  }
 
   @override
   Future<Response<dynamic>> getWithAccessToken(
@@ -99,6 +122,39 @@ Widget _buildGate(AuthService authService, SessionController session) {
   );
 }
 
+void _expectNoAuthenticatedContent() {
+  expect(find.byType(DriverHomeScreen), findsNothing);
+  expect(find.byType(ProviderHomeScreen), findsNothing);
+  expect(find.byType(AdminInfoScreen), findsNothing);
+
+  expect(find.byKey(const Key('driver_home_content')), findsNothing);
+  expect(find.byKey(const Key('provider_home_content')), findsNothing);
+  expect(find.byKey(const Key('admin_info_content')), findsNothing);
+  expect(find.byKey(const Key('unsupported_account_content')), findsNothing);
+
+  expect(find.byKey(const Key('authenticated_logout_button')), findsNothing);
+}
+
+void _expectDriverDestination() {
+  expect(find.byType(DriverHomeScreen), findsOneWidget);
+  expect(find.byKey(const Key('driver_home_content')), findsOneWidget);
+  expect(find.byKey(const Key('driver_home_heading')), findsOneWidget);
+  expect(find.byKey(const Key('driver_home_welcome')), findsOneWidget);
+  expect(find.byKey(const Key('driver_home_account_type')), findsOneWidget);
+
+  expect(find.text('Driver home'), findsOneWidget);
+  expect(find.text('Driver account'), findsOneWidget);
+
+  expect(find.byType(ProviderHomeScreen), findsNothing);
+  expect(find.byType(AdminInfoScreen), findsNothing);
+  expect(find.byKey(const Key('provider_home_content')), findsNothing);
+  expect(find.byKey(const Key('admin_info_content')), findsNothing);
+  expect(find.byKey(const Key('unsupported_account_content')), findsNothing);
+
+  expect(find.byType(LoginScreen), findsNothing);
+  expect(find.byKey(const Key('authenticated_logout_button')), findsOneWidget);
+}
+
 void main() {
   testWidgets('loading screen remains visible until identity is validated', (
     tester,
@@ -123,16 +179,15 @@ void main() {
     expect(find.text('Checking saved session...'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(find.byType(LoginScreen), findsNothing);
-    expect(find.text('Login successful'), findsNothing);
+    _expectNoAuthenticatedContent();
 
     pause.complete();
 
     await restoration;
     await tester.pump();
 
-    expect(find.text('Login successful'), findsOneWidget);
+    _expectDriverDestination();
     expect(find.text('Welcome, fictional_driver'), findsOneWidget);
-    expect(find.text('Role: Driver'), findsOneWidget);
     expect(find.byType(StartupScreen), findsNothing);
     expect(api.validationCalls, 1);
 
@@ -154,6 +209,7 @@ void main() {
 
     expect(find.byType(LoginScreen), findsOneWidget);
     expect(find.byType(StartupScreen), findsNothing);
+    _expectNoAuthenticatedContent();
     expect(session.isAuthenticated, isFalse);
     expect(api.validationCalls, 0);
 
@@ -185,7 +241,7 @@ void main() {
       expect(find.byType(StartupScreen), findsOneWidget);
       expect(find.text('Retry Session Check'), findsOneWidget);
       expect(find.text('Use Login Instead'), findsOneWidget);
-      expect(find.text('Login successful'), findsNothing);
+      _expectNoAuthenticatedContent();
       expect(session.isAuthenticated, isFalse);
 
       api.validationFailure = null;
@@ -193,7 +249,7 @@ void main() {
       await tester.tap(find.text('Retry Session Check'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Login successful'), findsOneWidget);
+      _expectDriverDestination();
       expect(session.isAuthenticated, isTrue);
       expect(api.validationCalls, 2);
 
@@ -223,19 +279,71 @@ void main() {
     expect(find.byType(StartupScreen), findsOneWidget);
     expect(find.text('Retry Session Check'), findsNothing);
     expect(find.text('Use Login Instead'), findsOneWidget);
-    expect(find.text('Login successful'), findsNothing);
+    _expectNoAuthenticatedContent();
     expect(api.validationCalls, 0);
 
     await tester.tap(find.text('Use Login Instead'));
     await tester.pump();
 
     expect(find.byType(LoginScreen), findsOneWidget);
+    _expectNoAuthenticatedContent();
     expect(session.isAuthenticated, isFalse);
     expect(api.validationCalls, 0);
 
     await tester.pumpWidget(const SizedBox.shrink());
     session.dispose();
   });
+
+  testWidgets(
+    'rejected saved access and refresh show Login without role content',
+    (tester) async {
+      final storage = _MemoryStorage()
+        ..access = 'rejected-access'
+        ..refresh = 'rejected-refresh';
+
+      final api = _TestApiClient(storage)
+        ..validationFailure = const ApiException(
+          'Simulated access rejection.',
+          statusCode: 401,
+        )
+        ..refreshFailure = const ApiException(
+          'Simulated refresh rejection.',
+          statusCode: 401,
+        );
+
+      final auth = AuthService(api, storage);
+      final session = SessionController(auth);
+
+      try {
+        final restoration = session.restoreSession();
+        final restorationVersion = api.sessionTokens.version;
+
+        await tester.pumpWidget(_buildGate(auth, session));
+        await restoration;
+        await tester.pump();
+
+        expect(find.byType(LoginScreen), findsOneWidget);
+        expect(find.byType(StartupScreen), findsNothing);
+        _expectNoAuthenticatedContent();
+
+        expect(session.status, SessionStatus.signedOut);
+        expect(session.isAuthenticated, isFalse);
+        expect(session.currentUser, isNull);
+        expect(session.isLoading, isFalse);
+
+        expect(api.validationCalls, 1);
+        expect(api.refreshCalls, 1);
+        expect(api.sessionTokens.version, restorationVersion);
+
+        expect(storage.access, isNull);
+        expect(storage.refresh, isNull);
+        expect(storage.marker, isTrue);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        session.dispose();
+      }
+    },
+  );
 
   testWidgets('StartupScreen only shows the actions supplied to it', (
     tester,

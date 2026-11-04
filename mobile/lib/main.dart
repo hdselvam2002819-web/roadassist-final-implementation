@@ -4,7 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import 'config/app_theme.dart';
+import 'screens/admin/admin_info_screen.dart';
 import 'screens/auth/login_screen.dart';
+import 'screens/driver/driver_home_screen.dart';
+import 'screens/provider/provider_home_screen.dart';
 import 'screens/shared/startup_screen.dart';
 import 'services/api_client.dart';
 import 'services/auth_service.dart';
@@ -160,11 +163,11 @@ class SessionGate extends StatelessWidget {
   ) {
     final user = session.currentUser!;
 
-    final roleLabel = switch (user.role) {
-      'driver' => 'Driver',
-      'provider' => 'Provider',
-      'admin' => 'Admin',
-      _ => user.role,
+    final roleContent = switch (user.role) {
+      'driver' => DriverHomeScreen(username: user.username),
+      'provider' => ProviderHomeScreen(username: user.username),
+      'admin' => AdminInfoScreen(username: user.username),
+      _ => _buildUnsupportedAccountContent(context),
     };
 
     return Scaffold(
@@ -197,28 +200,55 @@ class SessionGate extends StatelessWidget {
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.check_circle_outline,
-                  size: 72,
-                  color: Theme.of(context).colorScheme.primary,
-                ),
-                const SizedBox(height: 20),
-                Text(
-                  'Login successful',
-                  style: Theme.of(context).textTheme.headlineSmall
-                      ?.copyWith(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 12),
-                Text('Welcome, ${user.username}', textAlign: TextAlign.center),
-                const SizedBox(height: 8),
-                Text('Role: $roleLabel', textAlign: TextAlign.center),
-              ],
+            child: Center(
+              child: KeyedSubtree(
+                key: ValueKey<String>('authenticated:${user.id}:${user.role}'),
+                child: roleContent,
+              ),
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildUnsupportedAccountContent(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+
+    return ConstrainedBox(
+      key: const Key('unsupported_account_content'),
+      constraints: const BoxConstraints(maxWidth: 560),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: ExcludeSemantics(
+              child: Icon(Icons.help_outline, size: 48, color: colors.primary),
+            ),
+          ),
+          const SizedBox(height: 24),
+          Semantics(
+            header: true,
+            child: Text(
+              'Account type not supported',
+              key: const Key('unsupported_account_heading'),
+              style: theme.textTheme.headlineMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: colors.onSurface,
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            'This account type is not supported in the mobile app. '
+            'Please use Logout to sign out, then contact the administrator.',
+            key: const Key('unsupported_account_message'),
+            style: theme.textTheme.bodyLarge?.copyWith(color: colors.onSurface),
+          ),
+        ],
       ),
     );
   }

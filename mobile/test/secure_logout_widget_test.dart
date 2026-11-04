@@ -9,9 +9,12 @@ import 'package:provider/provider.dart';
 import 'package:roadassist_mobile/config/api_config.dart';
 import 'package:roadassist_mobile/config/app_theme.dart';
 import 'package:roadassist_mobile/main.dart';
+import 'package:roadassist_mobile/screens/admin/admin_info_screen.dart';
 import 'package:roadassist_mobile/screens/auth/forgot_password_screen.dart';
 import 'package:roadassist_mobile/screens/auth/login_screen.dart';
 import 'package:roadassist_mobile/screens/auth/reset_password_screen.dart';
+import 'package:roadassist_mobile/screens/driver/driver_home_screen.dart';
+import 'package:roadassist_mobile/screens/provider/provider_home_screen.dart';
 import 'package:roadassist_mobile/screens/shared/startup_screen.dart';
 import 'package:roadassist_mobile/services/api_client.dart';
 import 'package:roadassist_mobile/services/auth_service.dart';
@@ -774,12 +777,52 @@ Future<void> _logoutAndFinish(WidgetTester tester, _Harness h) {
 }
 
 void _expectNoProtectedContent() {
-  expect(find.text('Login successful'), findsNothing);
+  expect(find.byType(DriverHomeScreen), findsNothing);
+  expect(find.byType(ProviderHomeScreen), findsNothing);
+  expect(find.byType(AdminInfoScreen), findsNothing);
+
+  expect(find.byKey(const Key('driver_home_content')), findsNothing);
+  expect(find.byKey(const Key('provider_home_content')), findsNothing);
+  expect(find.byKey(const Key('admin_info_content')), findsNothing);
+  expect(find.byKey(const Key('unsupported_account_content')), findsNothing);
+
   expect(find.text('Welcome, fictional_user_1'), findsNothing);
   expect(find.text('Welcome, fictional_user_2'), findsNothing);
-  expect(find.text('Role: Driver'), findsNothing);
-  expect(find.text('Role: Provider'), findsNothing);
   expect(_logout, findsNothing);
+}
+
+void _expectRoleDestination(String role) {
+  expect(role, isIn(const ['driver', 'provider']));
+
+  final isDriver = role == 'driver';
+  final prefix = isDriver ? 'driver_home' : 'provider_home';
+  final otherPrefix = isDriver ? 'provider_home' : 'driver_home';
+  final roleLabel = isDriver ? 'Driver' : 'Provider';
+
+  expect(
+    find.byType(isDriver ? DriverHomeScreen : ProviderHomeScreen),
+    findsOneWidget,
+  );
+  expect(
+    find.byType(isDriver ? ProviderHomeScreen : DriverHomeScreen),
+    findsNothing,
+  );
+
+  for (final suffix in ['content', 'heading', 'welcome', 'account_type']) {
+    expect(find.byKey(Key('${prefix}_$suffix')), findsOneWidget);
+  }
+
+  expect(find.text('$roleLabel home'), findsOneWidget);
+  expect(find.text('$roleLabel account'), findsOneWidget);
+
+  expect(find.byKey(Key('${otherPrefix}_content')), findsNothing);
+  expect(find.byType(AdminInfoScreen), findsNothing);
+  expect(find.byKey(const Key('admin_info_content')), findsNothing);
+  expect(find.byKey(const Key('unsupported_account_content')), findsNothing);
+
+  expect(find.byType(LoginScreen), findsNothing);
+  expect(find.byType(StartupScreen), findsNothing);
+  expect(_logout, findsOneWidget);
 }
 
 void _expectNoLoginNavigation() {
@@ -952,11 +995,8 @@ void main() {
           try {
             await tester.pump();
 
-            final expectedRoleLabel = role == 'driver'
-                ? 'Role: Driver'
-                : 'Role: Provider';
-
-            expect(find.text(expectedRoleLabel), findsOneWidget);
+            _expectRoleDestination(role);
+            expect(find.text('Welcome, fictional_user_1'), findsOneWidget);
             expect(find.text('Logout'), findsOneWidget);
 
             expect(
@@ -1022,8 +1062,7 @@ void main() {
           await _logoutAndFinish(tester, h);
           _expectLogin(h, confirmed: true);
 
-          // Keep this assertion. The current non-wrapping Register Row
-          // may reveal a real production layout defect here.
+          // Guard against narrow-screen overflow regressions in the Login UI.
           expect(tester.takeException(), isNull);
         },
         surfaceSize: const Size(320, 700),
@@ -1348,6 +1387,7 @@ void main() {
           await tester.pump();
 
           accountB.expectUnchanged(h);
+          _expectRoleDestination('provider');
           expect(find.text('Welcome, fictional_user_2'), findsOneWidget);
           expect(h.auth.remoteCalls, hasLength(1));
         });
@@ -1385,8 +1425,8 @@ void main() {
 
         await tester.pump();
 
+        _expectRoleDestination('provider');
         expect(find.text('Welcome, fictional_user_2'), findsOneWidget);
-        expect(find.text('Role: Provider'), findsOneWidget);
 
         final before = _Snapshot(h);
 
@@ -1403,6 +1443,7 @@ void main() {
 
         before.expectUnchanged(h);
 
+        _expectRoleDestination('provider');
         expect(find.text('Welcome, fictional_user_2'), findsOneWidget);
         expect(_logout, findsOneWidget);
         expect(_notice, findsNothing);
@@ -1485,6 +1526,7 @@ void main() {
         expect(find.text('Checking saved session...'), findsOneWidget);
         expect(find.text('Signing out…'), findsNothing);
         expect(find.byType(LoginScreen), findsNothing);
+        _expectNoProtectedContent();
 
         await _real(tester, () async {
           identity.release();
@@ -1493,6 +1535,7 @@ void main() {
 
         await tester.pump();
 
+        _expectRoleDestination('driver');
         expect(find.text('Welcome, fictional_user_1'), findsOneWidget);
         expect(h.auth.restorationCalls, 1);
         expect(h.auth.remoteCalls, isEmpty);
@@ -1520,11 +1563,13 @@ void main() {
         expect(find.text('Retry Session Check'), findsOneWidget);
         expect(find.text('Use Login Instead'), findsOneWidget);
         expect(find.text('Retry Device Cleanup'), findsNothing);
+        _expectNoProtectedContent();
 
         h.identityTransportFailure = null;
 
         await _tapBackend(tester, _retry, h.drain);
 
+        _expectRoleDestination('driver');
         expect(find.text('Welcome, fictional_user_1'), findsOneWidget);
         expect(h.session.isAuthenticated, isTrue);
         expect(h.auth.restorationCalls, 2);
@@ -1552,6 +1597,7 @@ void main() {
           h.drain,
         );
 
+        _expectRoleDestination('driver');
         expect(find.text('Welcome, fictional_user_1'), findsOneWidget);
         expect(h.session.isAuthenticated, isTrue);
         expect(h.session.loginInvocations, 2);
