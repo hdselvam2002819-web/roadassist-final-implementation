@@ -216,10 +216,68 @@ class AuthService {
   }
 
   Future<UserModel> getCurrentUser() async {
+    // Keep ordinary authenticated GET behavior, including ApiClient's
+    // existing bounded renewal/replay policy for this endpoint.
     final response = await _apiClient.get(ApiConfig.meEndpoint);
-    final data = _responseMap(response.data);
+    final statusCode = response.statusCode;
 
-    return UserModel.fromJson(data);
+    if (statusCode != 200) {
+      throw ApiException(
+        'The server did not confirm the account information. '
+        'Please try again.',
+        statusCode: statusCode,
+      );
+    }
+
+    const invalidResponseMessage =
+        'The server returned incomplete or invalid account information. '
+        'Please try again.';
+
+    final data = response.data;
+
+    if (data is! Map || data.keys.any((key) => key is! String)) {
+      throw ApiException(invalidResponseMessage, statusCode: statusCode);
+    }
+
+    final id = data['id'];
+    final username = data['username'];
+    final email = data['email'];
+    final role = data['role'];
+    final phoneNumber = data['phone_number'];
+    final isEmailVerified = data['is_email_verified'];
+    final profileImage = data['profile_image'];
+
+    if (id is! int ||
+        id <= 0 ||
+        username is! String ||
+        email is! String ||
+        role is! String ||
+        !const {'driver', 'provider', 'admin'}.contains(role) ||
+        phoneNumber is! String ||
+        isEmailVerified is! bool ||
+        !data.containsKey('profile_image') ||
+        (profileImage != null &&
+            (profileImage is! String || profileImage.trim().isEmpty))) {
+      throw ApiException(invalidResponseMessage, statusCode: statusCode);
+    }
+
+    // Construct only the validated account fields. Extra response fields
+    // and backend diagnostic text are not retained in UserModel.
+    //
+    // A false verification flag remains account data, not a fabricated
+    // HTTP rejection. SessionController owns publication/eligibility.
+    //
+    // Image strings remain untrusted URL metadata. The existing
+    // ProfileService URL resolver must authorize any later image fetch.
+    return UserModel(
+      id: id,
+      username: username,
+      email: email,
+      role: role,
+      phoneNumber: phoneNumber,
+      isEmailVerified: isEmailVerified,
+      profileImage: profileImage,
+    );
   }
 
   Future<UserModel> _validateIdentity(int version, String accessToken) async {

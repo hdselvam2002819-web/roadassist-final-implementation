@@ -8,9 +8,12 @@ import 'screens/admin/admin_info_screen.dart';
 import 'screens/auth/login_screen.dart';
 import 'screens/driver/driver_home_screen.dart';
 import 'screens/provider/provider_home_screen.dart';
+import 'screens/shared/profile_screen.dart';
 import 'screens/shared/startup_screen.dart';
 import 'services/api_client.dart';
 import 'services/auth_service.dart';
+import 'services/profile_image_picker.dart';
+import 'services/profile_service.dart';
 import 'services/session_token_coordinator.dart';
 import 'services/token_storage_service.dart';
 import 'state/session_controller.dart';
@@ -21,7 +24,12 @@ void main() {
   const tokenStorage = TokenStorageService();
   final apiClient = ApiClient(tokenStorage);
   final authService = AuthService(apiClient, tokenStorage);
-  final sessionController = SessionController(authService);
+  final profileService = ProfileService(apiClient);
+
+  final sessionController = SessionController(
+    authService,
+    profileService: profileService,
+  );
 
   apiClient.setRuntimeRenewalCallback(
     sessionController.renewAuthenticatedSession,
@@ -32,13 +40,41 @@ void main() {
   runApp(
     MultiProvider(
       providers: [
+        createStartupGalleryPickerProvider(),
         Provider<AuthService>.value(value: authService),
+        Provider<ProfileService>.value(value: profileService),
         ChangeNotifierProvider<SessionController>(
           create: (_) => sessionController,
         ),
       ],
       child: const RoadAssistApp(),
     ),
+  );
+}
+
+/// Creates the application-owned gallery picker provider.
+///
+/// The optional factory supports isolated tests. It must return a fresh
+/// picker whose lifetime is owned by this provider. Callers must not
+/// separately dispose it or reuse it in another provider.
+///
+/// Creating this provider widget does not start recovery. Mounting it
+/// does, eagerly, before descendants can obtain the picker.
+Provider<ProfileImagePicker> createStartupGalleryPickerProvider({
+  ProfileImagePicker Function()? createPicker,
+}) {
+  return Provider<ProfileImagePicker>(
+    lazy: false,
+    create: (_) {
+      final picker = createPicker?.call() ?? ProfileImagePicker();
+
+      // Discard interrupted Android gallery selections.
+      // Never attach recovered files to an authenticated account.
+      unawaited(picker.discardInterruptedSelection());
+
+      return picker;
+    },
+    dispose: (_, picker) => picker.dispose(),
   );
 }
 
@@ -163,12 +199,22 @@ class SessionGate extends StatelessWidget {
   ) {
     final user = session.currentUser!;
 
-    final roleContent = switch (user.role) {
+    final homeContent = switch (user.role) {
       'driver' => DriverHomeScreen(username: user.username),
       'provider' => ProviderHomeScreen(username: user.username),
       'admin' => AdminInfoScreen(username: user.username),
       _ => _buildUnsupportedAccountContent(context),
     };
+
+    final profileScope = session.captureProfileAccountScope();
+
+    final Widget roleContent = profileScope == null
+        ? homeContent
+        : _HomeProfileContent(
+            key: ObjectKey(profileScope),
+            scope: profileScope,
+            homeContent: homeContent,
+          );
 
     return Scaffold(
       appBar: AppBar(
@@ -301,5 +347,132 @@ class SessionGate extends StatelessWidget {
     final blockBack = session.isLoggingOut || session.canRetryLogoutCleanup;
 
     return PopScope(canPop: !blockBack, child: _buildContent(context, session));
+  }
+}
+
+enum _AccountDestination { home, profile }
+
+/// Presentation-only destination selection for one accepted account scope.
+///
+/// No Navigator routes, authentication operations, API calls or additional
+/// Scaffold are created here.
+class _HomeProfileContent extends StatefulWidget {
+  const _HomeProfileContent({
+    required this.scope,
+    required this.homeContent,
+    super.key,
+  });
+
+  final ProfileAccountScope scope;
+  final Widget homeContent;
+
+  @override
+  State<_HomeProfileContent> createState() => _HomeProfileContentState();
+}
+
+class _HomeProfileContentState extends State<_HomeProfileContent> {
+  _AccountDestination _destination = _AccountDestination.home;
+
+  void _selectDestination(_AccountDestination destination) {
+    if (!mounted || destination == _destination) {
+      return;
+    }
+
+    final session = context.read<SessionController>();
+
+    // A captured callback must not act for an obsolete account session.
+    if (!session.isProfileAccountScopeCurrent(widget.scope)) {
+      return;
+    }
+
+    setState(() {
+      _destination = destination;
+    });
+  }
+
+  Widget _destinationButton({
+    required BuildContext context,
+    required _AccountDestination destination,
+    required String label,
+    required IconData icon,
+    required Key buttonKey,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    final selected = _destination == destination;
+
+    return Semantics(
+      selected: selected,
+      child: OutlinedButton.icon(
+        key: buttonKey,
+        onPressed: () => _selectDestination(destination),
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(112, 52),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          foregroundColor: selected
+              ? colors.onPrimaryContainer
+              : colors.onSurface,
+          backgroundColor: selected ? colors.primaryContainer : colors.surface,
+          side: BorderSide(
+            color: selected ? colors.primary : colors.outlineVariant,
+          ),
+          textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+        icon: Icon(icon),
+        label: Text(label),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final session = context.watch<SessionController>();
+
+    // Fail closed while the parent gate reconciles a changed session.
+    if (!session.isProfileAccountScopeCurrent(widget.scope)) {
+      return const SizedBox.shrink();
+    }
+
+    return ConstrainedBox(
+      key: const Key('account_home_profile_content'),
+      constraints: const BoxConstraints(maxWidth: 560),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            key: const Key('account_home_profile_navigation'),
+            spacing: 12,
+            runSpacing: 12,
+            children: [
+              _destinationButton(
+                context: context,
+                destination: _AccountDestination.home,
+                label: 'Home',
+                icon: Icons.home_outlined,
+                buttonKey: const Key('account_home_button'),
+              ),
+              _destinationButton(
+                context: context,
+                destination: _AccountDestination.profile,
+                label: 'Profile',
+                icon: Icons.person_outline,
+                buttonKey: const Key('account_profile_button'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 24),
+          if (_destination == _AccountDestination.home)
+            widget.homeContent
+          else
+            ProfileScreen(
+              key: const Key('account_profile_destination'),
+              scope: widget.scope,
+            ),
+        ],
+      ),
+    );
   }
 }
