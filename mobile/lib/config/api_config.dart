@@ -30,6 +30,21 @@ class ApiConfig {
   // Profile image endpoint
   static const String profileImageEndpoint = '/api/auth/profile-image/';
 
+  // Driver vehicle endpoints
+  static const String vehiclesEndpoint = '/api/vehicles/';
+
+  static String vehicleDetailEndpoint(int id) {
+    if (id <= 0) {
+      throw ArgumentError.value(id, 'id', 'Must be positive.');
+    }
+
+    return '$vehiclesEndpoint$id/';
+  }
+
+  static final RegExp _vehicleDetailPath = RegExp(
+    r'^/api/vehicles/[1-9][0-9]*/$',
+  );
+
   // Public endpoints must not receive a stored access token.
   static const Set<String> _publicEndpoints = {
     healthEndpoint,
@@ -48,10 +63,14 @@ class ApiConfig {
 
   // Only explicitly approved protected GET endpoints may
   // receive automatic JWT renewal and one bounded retry.
-  static const Set<String> _autoRefreshGetEndpoints = {meEndpoint};
+  static const Set<String> _autoRefreshGetEndpoints = {
+    meEndpoint,
+    vehiclesEndpoint,
+  };
 
   static bool isAutoRefreshGetEndpoint(String path) {
-    return _autoRefreshGetEndpoints.contains(path);
+    return _autoRefreshGetEndpoints.contains(path) ||
+        _vehicleDetailPath.firstMatch(path)?.group(0) == path;
   }
 
   // Network timeouts

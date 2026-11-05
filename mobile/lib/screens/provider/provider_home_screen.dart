@@ -44,7 +44,7 @@ class ProviderHomeScreen extends StatelessWidget {
           Semantics(
             header: true,
             child: Text(
-              'Provider home',
+              'Provider Home',
               key: const Key('provider_home_heading'),
               style: theme.textTheme.headlineMedium?.copyWith(
                 fontWeight: FontWeight.w700,
@@ -73,7 +73,7 @@ class ProviderHomeScreen extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'Provider account',
+                  'Provider Account',
                   key: const Key('provider_home_account_type'),
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w700,

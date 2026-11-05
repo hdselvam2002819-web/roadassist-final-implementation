@@ -759,7 +759,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     bool primary = false,
   }) {
     const minimumSize = Size(0, 52);
-    const padding = EdgeInsets.symmetric(horizontal: 16, vertical: 14);
+    const padding = EdgeInsets.symmetric(horizontal: 8, vertical: 14);
 
     if (primary) {
       return FilledButton(
@@ -769,7 +769,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           minimumSize: minimumSize,
           padding: padding,
         ),
-        child: Text(label, softWrap: true),
+        child: Text(label, softWrap: true, textAlign: TextAlign.center),
       );
     }
 
@@ -829,7 +829,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         : _mustReload
         ? 'Last confirmed photo'
         : hasSavedPhoto
-        ? 'Current photo'
+        ? 'Current Photo'
         : 'No profile photo';
 
     final feedbackError =
@@ -966,62 +966,92 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ],
         ),
       ] else
-        Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: [
-            _button(
-              hasSavedPhoto ? 'Replace photo' : 'Choose photo',
-              'profile_choose_photo_button',
-              canChange && !hasDraft && !_recoveryRequired
-                  ? () => unawaited(_choosePhoto())
-                  : null,
-            ),
-            if (hasDraft)
-              _button(
-                'Save photo',
-                'profile_save_photo_button',
-                canChange && !draftChanged
-                    ? () => unawaited(_savePhoto())
-                    : null,
-                primary: true,
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final buttons = <Widget>[
+              Tooltip(
+                message: hasSavedPhoto
+                    ? 'Replace profile photo'
+                    : 'Choose profile photo',
+                child: _button(
+                  hasSavedPhoto ? 'Replace' : 'Choose',
+                  'profile_choose_photo_button',
+                  canChange && !hasDraft && !_recoveryRequired
+                      ? () => unawaited(_choosePhoto())
+                      : null,
+                ),
               ),
-            if (hasDraft || _action?.selecting == true)
-              _button(
-                'Cancel',
-                'profile_cancel_photo_button',
-                (_action == null || _action!.selecting) &&
-                        !session.isUpdatingProfileImage &&
-                        !session.isReloadingProfile
-                    ? _cancelPreview
-                    : null,
+              if (hasDraft)
+                _button(
+                  'Save photo',
+                  'profile_save_photo_button',
+                  canChange && !draftChanged
+                      ? () => unawaited(_savePhoto())
+                      : null,
+                  primary: true,
+                ),
+              if (hasDraft || _action?.selecting == true)
+                _button(
+                  'Cancel',
+                  'profile_cancel_photo_button',
+                  (_action == null || _action!.selecting) &&
+                          !session.isUpdatingProfileImage &&
+                          !session.isReloadingProfile
+                      ? _cancelPreview
+                      : null,
+                ),
+              if (hasSavedPhoto && !hasDraft)
+                Tooltip(
+                  message: 'Remove profile photo',
+                  child: _button(
+                    'Remove',
+                    'profile_remove_photo_button',
+                    canChange ? _askToRemove : null,
+                  ),
+                ),
+              if (_recoveryRequired)
+                _button(
+                  'Retry photo recovery',
+                  'profile_retry_recovery_button',
+                  _idle ? () => unawaited(_retryRecovery()) : null,
+                ),
+              if (_avatarError != null && !hasDraft)
+                _button(
+                  'Retry photo display',
+                  'profile_retry_avatar_button',
+                  _idle ? _retryAvatar : null,
+                ),
+              Tooltip(
+                message: 'Refresh profile information',
+                child: _button(
+                  'Refresh',
+                  'profile_refresh_button',
+                  _idle &&
+                          session.canReloadProfile &&
+                          (!hasDraft || _mustReload)
+                      ? () => unawaited(_reloadProfile())
+                      : null,
+                ),
               ),
-            if (hasSavedPhoto && !hasDraft)
-              _button(
-                'Remove photo',
-                'profile_remove_photo_button',
-                canChange ? _askToRemove : null,
-              ),
-            if (_recoveryRequired)
-              _button(
-                'Retry photo recovery',
-                'profile_retry_recovery_button',
-                _idle ? () => unawaited(_retryRecovery()) : null,
-              ),
-            if (_avatarError != null && !hasDraft)
-              _button(
-                'Retry photo display',
-                'profile_retry_avatar_button',
-                _idle ? _retryAvatar : null,
-              ),
-            _button(
-              'Refresh profile',
-              'profile_refresh_button',
-              _idle && session.canReloadProfile && (!hasDraft || _mustReload)
-                  ? () => unawaited(_reloadProfile())
-                  : null,
-            ),
-          ],
+            ];
+
+            final scaledTextSize = MediaQuery.textScalerOf(context).scale(16);
+            final useRow = constraints.maxWidth >= 260 && scaledTextSize <= 20;
+            final columns = useRow
+                ? (buttons.length < 3 ? buttons.length : 3)
+                : 1;
+            final buttonWidth =
+                (constraints.maxWidth - 8 * (columns - 1)) / columns;
+
+            return Wrap(
+              spacing: 8,
+              runSpacing: 12,
+              children: [
+                for (final button in buttons)
+                  SizedBox(width: buttonWidth, child: button),
+              ],
+            );
+          },
         ),
     ]);
   }
@@ -1098,7 +1128,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             Semantics(
               header: true,
               child: Text(
-                'Account details',
+                'Account Details',
                 style: theme.textTheme.titleLarge?.copyWith(
                   fontWeight: FontWeight.w700,
                 ),

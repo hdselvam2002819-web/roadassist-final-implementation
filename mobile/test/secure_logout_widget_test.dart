@@ -812,8 +812,8 @@ void _expectRoleDestination(String role) {
     expect(find.byKey(Key('${prefix}_$suffix')), findsOneWidget);
   }
 
-  expect(find.text('$roleLabel home'), findsOneWidget);
-  expect(find.text('$roleLabel account'), findsOneWidget);
+  expect(find.text('$roleLabel Home'), findsOneWidget);
+  expect(find.text('$roleLabel Account'), findsOneWidget);
 
   expect(find.byKey(Key('${otherPrefix}_content')), findsNothing);
   expect(find.byType(AdminInfoScreen), findsNothing);

@@ -142,8 +142,8 @@ void _expectDriverDestination() {
   expect(find.byKey(const Key('driver_home_welcome')), findsOneWidget);
   expect(find.byKey(const Key('driver_home_account_type')), findsOneWidget);
 
-  expect(find.text('Driver home'), findsOneWidget);
-  expect(find.text('Driver account'), findsOneWidget);
+  expect(find.text('Driver Home'), findsOneWidget);
+  expect(find.text('Driver Account'), findsOneWidget);
 
   expect(find.byType(ProviderHomeScreen), findsNothing);
   expect(find.byType(AdminInfoScreen), findsNothing);

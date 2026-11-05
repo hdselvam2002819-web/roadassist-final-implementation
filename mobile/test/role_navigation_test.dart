@@ -532,15 +532,15 @@ void _expectDestination(
     expect(_text(tester, '${prefix}_welcome'), 'Welcome, $username');
 
     final heading = switch (role) {
-      'driver' => 'Driver home',
-      'provider' => 'Provider home',
+      'driver' => 'Driver Home',
+      'provider' => 'Provider Home',
       _ => 'Administrator',
     };
 
     final accountType = switch (role) {
-      'driver' => 'Driver account',
-      'provider' => 'Provider account',
-      _ => 'Administrator account',
+      'driver' => 'Driver Account',
+      'provider' => 'Provider Account',
+      _ => 'Administrator Account',
     };
 
     expect(_text(tester, '${prefix}_heading'), heading);

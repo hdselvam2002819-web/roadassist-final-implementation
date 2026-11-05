@@ -74,7 +74,7 @@ class AdminInfoScreen extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'Administrator account',
+                  'Administrator Account',
                   key: const Key('admin_info_account_type'),
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w700,

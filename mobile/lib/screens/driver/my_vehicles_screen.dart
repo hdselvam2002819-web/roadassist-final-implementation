@@ -1,0 +1,537 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../models/vehicle_model.dart';
+import '../../services/api_exception.dart';
+import '../../services/vehicle_service.dart';
+import '../../state/session_controller.dart';
+import 'vehicle_form_screen.dart';
+
+class MyVehiclesScreen extends StatefulWidget {
+  const MyVehiclesScreen({required this.scope, super.key});
+
+  final ProfileAccountScope scope;
+
+  @override
+  State<MyVehiclesScreen> createState() => _MyVehiclesScreenState();
+}
+
+class _MyVehiclesScreenState extends State<MyVehiclesScreen> {
+  List<VehicleModel> _vehicles = [];
+  bool _started = false;
+  bool _busy = false;
+  bool _needsRefresh = true;
+  int _generation = 0;
+
+  Object? _editor;
+  VehicleModel? _editingVehicle;
+  VehicleModel? _confirmation;
+
+  String? _error;
+  String? _notice;
+
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _feedbackSnackBar;
+
+  bool get _current {
+    if (!mounted) {
+      return false;
+    }
+
+    final session = context.read<SessionController>();
+
+    return session.isProfileAccountScopeCurrent(widget.scope) &&
+        session.currentUser?.role == 'driver';
+  }
+
+  bool _owns(int generation) => _current && generation == _generation;
+
+  void _showTemporaryMessage(String message) {
+    if (!_current) return;
+
+    try {
+      final messenger = ScaffoldMessenger.maybeOf(context);
+
+      if (messenger == null || !messenger.mounted) {
+        setState(() => _notice = message);
+        return;
+      }
+
+      messenger.removeCurrentSnackBar();
+
+      final feedback = messenger.showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 3),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+
+      _feedbackSnackBar = feedback;
+
+      unawaited(
+        feedback.closed.then<void>((_) {
+          if (identical(_feedbackSnackBar, feedback)) {
+            _feedbackSnackBar = null;
+          }
+        }),
+      );
+    } catch (_) {
+      if (_current) {
+        setState(() => _notice = message);
+      }
+    }
+  }
+
+  void _dismissFeedback() {
+    final feedback = _feedbackSnackBar;
+    _feedbackSnackBar = null;
+
+    if (feedback != null) {
+      try {
+        feedback.close();
+      } catch (_) {
+        // A dismissed Snackbar must not interrupt cleanup.
+      }
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+
+    if (!_started) {
+      _started = true;
+      _scheduleLoad();
+    }
+  }
+
+  void _scheduleLoad() {
+    final scope = widget.scope;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_current && identical(scope, widget.scope)) {
+        unawaited(_load());
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant MyVehiclesScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+
+    if (!identical(oldWidget.scope, widget.scope)) {
+      _dismissFeedback();
+      _generation++;
+      _vehicles = [];
+      _busy = false;
+      _needsRefresh = true;
+      _editor = null;
+      _editingVehicle = null;
+      _confirmation = null;
+      _error = null;
+      _notice = null;
+      _scheduleLoad();
+    }
+  }
+
+  Future<void> _load({String? notice}) async {
+    if (!_current || _busy || _editor != null) {
+      return;
+    }
+
+    final service = context.read<VehicleService>();
+    final generation = ++_generation;
+
+    setState(() {
+      _busy = true;
+      _needsRefresh = true;
+      _confirmation = null;
+      _error = null;
+      _notice = notice;
+    });
+
+    try {
+      final vehicles = await service.listVehicles();
+
+      if (_owns(generation)) {
+        setState(() {
+          _vehicles = vehicles;
+          _needsRefresh = false;
+        });
+      }
+    } on ApiException catch (error) {
+      if (_owns(generation)) {
+        setState(() {
+          _error = switch (error.statusCode) {
+            401 => 'Your session could not be renewed. Please sign in again.',
+            403 => 'Driver access is required to view vehicles.',
+            _ =>
+              'Vehicles could not be loaded. Check your connection and retry.',
+          };
+        });
+      }
+    } catch (_) {
+      if (_owns(generation)) {
+        setState(() {
+          _error = 'Vehicles could not be loaded safely. Please retry.';
+        });
+      }
+    } finally {
+      if (_owns(generation)) {
+        setState(() {
+          _busy = false;
+        });
+      }
+    }
+  }
+
+  void _openEditor(VehicleModel? vehicle) {
+    if (!_current || _busy || _needsRefresh || _editor != null) {
+      return;
+    }
+
+    setState(() {
+      _editor = Object();
+      _editingVehicle = vehicle;
+      _confirmation = null;
+      _error = null;
+      _notice = null;
+    });
+  }
+
+  void _closeEditor(Object editor, {bool refresh = false, String? notice}) {
+    if (!_current || !identical(_editor, editor)) {
+      return;
+    }
+
+    setState(() {
+      _editor = null;
+      _editingVehicle = null;
+      _notice = null;
+    });
+
+    if (notice != null) {
+      _showTemporaryMessage(notice);
+    }
+
+    if (refresh) {
+      unawaited(_load());
+    }
+  }
+
+  void _askStatusChange(VehicleModel vehicle) {
+    if (!_current || _busy || _needsRefresh || _editor != null) {
+      return;
+    }
+
+    setState(() {
+      _confirmation = vehicle;
+      _error = null;
+      _notice = null;
+    });
+  }
+
+  Future<void> _changeStatus(VehicleModel vehicle) async {
+    if (!_current ||
+        _busy ||
+        _needsRefresh ||
+        !identical(_confirmation, vehicle)) {
+      return;
+    }
+
+    final service = context.read<VehicleService>();
+    final generation = ++_generation;
+    final active = !vehicle.isActive;
+
+    setState(() {
+      _busy = true;
+      _confirmation = null;
+      _error = null;
+      _notice = null;
+    });
+
+    try {
+      final updated = await service.setActive(vehicle.id, active);
+
+      if (_owns(generation)) {
+        setState(() {
+          _vehicles = [
+            for (final item in _vehicles)
+              if (item.id == updated.id) updated else item,
+          ];
+          _notice = null;
+        });
+
+        _showTemporaryMessage(
+          active
+              ? 'Vehicle restored successfully.'
+              : 'Vehicle archived successfully.',
+        );
+      }
+    } on ApiException catch (error) {
+      if (_owns(generation)) {
+        setState(() {
+          _needsRefresh = true;
+          _error = switch (error.statusCode) {
+            401 =>
+              'This change was not authorized and was not retried. '
+                  'Refresh vehicles before trying again.',
+            403 => 'You do not have permission to change this vehicle.',
+            404 => 'This vehicle is no longer available. Refresh vehicles.',
+            429 => 'Too many requests. Wait, then refresh vehicles.',
+            400 => 'The change was rejected. Refresh vehicles and try again.',
+            _ =>
+              'The status change was not confirmed. It may already have '
+                  'been applied. Refresh vehicles before trying again.',
+          };
+        });
+      }
+    } catch (_) {
+      if (_owns(generation)) {
+        setState(() {
+          _needsRefresh = true;
+          _error =
+              'The status change was not confirmed. '
+              'Refresh vehicles before trying again.';
+        });
+      }
+    } finally {
+      if (_owns(generation)) {
+        setState(() {
+          _busy = false;
+        });
+      }
+    }
+  }
+
+  Widget _button(String label, String id, VoidCallback? action) {
+    return OutlinedButton(
+      key: Key(id),
+      onPressed: action,
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(0, 52),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      ),
+      child: Text(label, softWrap: true),
+    );
+  }
+
+  Widget _vehicleCard(VehicleModel vehicle) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final confirming = identical(_confirmation, vehicle);
+    final canChange = !_busy && !_needsRefresh && _confirmation == null;
+
+    return Container(
+      key: ValueKey('vehicle_${vehicle.id}'),
+      margin: const EdgeInsets.only(top: 16),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            vehicle.registrationNumber,
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text('${vehicle.make} ${vehicle.model}'),
+          const SizedBox(height: 8),
+          Text(
+            '${vehicle.year} · ${vehicle.vehicleTypeLabel} · '
+            '${vehicle.fuelTypeLabel}',
+          ),
+          const SizedBox(height: 8),
+          Text(vehicle.isActive ? 'Active' : 'Archived'),
+          const SizedBox(height: 16),
+          if (confirming) ...[
+            Text(
+              vehicle.isActive
+                  ? 'Archive this vehicle? Its history will be kept, but it '
+                        'cannot be selected for new breakdown reports.'
+                  : 'Restore this vehicle for future breakdown reports?',
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                _button(
+                  vehicle.isActive ? 'Confirm archive' : 'Confirm restore',
+                  'vehicle_confirm_${vehicle.id}',
+                  !_busy ? () => unawaited(_changeStatus(vehicle)) : null,
+                ),
+                _button(
+                  'Cancel',
+                  'vehicle_cancel_status_${vehicle.id}',
+                  !_busy
+                      ? () {
+                          if (_current) {
+                            setState(() {
+                              _confirmation = null;
+                            });
+                          }
+                        }
+                      : null,
+                ),
+              ],
+            ),
+          ] else
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                _button(
+                  'Edit',
+                  'vehicle_edit_${vehicle.id}',
+                  canChange ? () => _openEditor(vehicle) : null,
+                ),
+                _button(
+                  vehicle.isActive ? 'Archive' : 'Restore',
+                  'vehicle_status_${vehicle.id}',
+                  canChange ? () => _askStatusChange(vehicle) : null,
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final session = context.watch<SessionController>();
+    final theme = Theme.of(context);
+
+    if (!session.isProfileAccountScopeCurrent(widget.scope) ||
+        session.currentUser?.role != 'driver') {
+      return const SizedBox.shrink();
+    }
+
+    final editor = _editor;
+
+    if (editor != null) {
+      return VehicleFormScreen(
+        key: ObjectKey(editor),
+        scope: widget.scope,
+        vehicle: _editingVehicle,
+        onCancel: () => _closeEditor(editor),
+        onSaved: () =>
+            _closeEditor(editor, refresh: true, notice: 'Vehicle saved.'),
+        onRefreshRequested: () => _closeEditor(editor, refresh: true),
+      );
+    }
+
+    final active = _vehicles.where((vehicle) => vehicle.isActive).toList();
+    final archived = _vehicles.where((vehicle) => !vehicle.isActive).toList();
+
+    return ConstrainedBox(
+      key: const Key('my_vehicles_content'),
+      constraints: const BoxConstraints(maxWidth: 560),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              'My Vehicles',
+              style: theme.textTheme.headlineMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'Manage vehicles for future breakdown reports. '
+            'Archiving keeps existing history.',
+          ),
+          const SizedBox(height: 20),
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: [
+              _button(
+                'Add vehicle',
+                'vehicle_add_button',
+                !_busy && !_needsRefresh ? () => _openEditor(null) : null,
+              ),
+              _button(
+                'Refresh',
+                'vehicle_refresh_button',
+                !_busy ? () => unawaited(_load()) : null,
+              ),
+            ],
+          ),
+          if (_busy) ...[
+            const SizedBox(height: 20),
+            const LinearProgressIndicator(),
+            const SizedBox(height: 8),
+            const Text('Updating vehicles…'),
+          ],
+          if (_notice != null) ...[
+            const SizedBox(height: 16),
+            Semantics(liveRegion: true, child: Text(_notice!)),
+          ],
+          if (_error != null) ...[
+            const SizedBox(height: 16),
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                _error!,
+                key: const Key('vehicles_error'),
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
+            ),
+          ],
+          if (_needsRefresh && !_busy) ...[
+            const SizedBox(height: 12),
+            const Text(
+              'Refresh successfully before making changes. '
+              'Any displayed records are the last loaded information.',
+            ),
+          ],
+          const SizedBox(height: 24),
+          Text(
+            'Active Vehicles (${active.length})',
+            style: theme.textTheme.titleLarge,
+          ),
+          if (active.isEmpty && !_busy && !_needsRefresh) ...[
+            const SizedBox(height: 12),
+            const Text('No active vehicles. Add one to get started.'),
+          ],
+          for (final vehicle in active) _vehicleCard(vehicle),
+          const SizedBox(height: 28),
+          Text(
+            'Archived Vehicles (${archived.length})',
+            style: theme.textTheme.titleLarge,
+          ),
+          if (archived.isEmpty && !_busy && !_needsRefresh) ...[
+            const SizedBox(height: 12),
+            const Text('No archived vehicles.'),
+          ],
+          for (final vehicle in archived) _vehicleCard(vehicle),
+        ],
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _dismissFeedback();
+    _generation++;
+    _vehicles = [];
+    _editor = null;
+    _confirmation = null;
+    super.dispose();
+  }
+}

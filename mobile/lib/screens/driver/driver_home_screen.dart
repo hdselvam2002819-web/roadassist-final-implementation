@@ -44,7 +44,7 @@ class DriverHomeScreen extends StatelessWidget {
           Semantics(
             header: true,
             child: Text(
-              'Driver home',
+              'Driver Home',
               key: const Key('driver_home_heading'),
               style: theme.textTheme.headlineMedium?.copyWith(
                 fontWeight: FontWeight.w700,
@@ -73,7 +73,7 @@ class DriverHomeScreen extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'Driver account',
+                  'Driver Account',
                   key: const Key('driver_home_account_type'),
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w700,
@@ -91,9 +91,9 @@ class DriverHomeScreen extends StatelessWidget {
                 const Divider(height: 1),
                 const SizedBox(height: 16),
                 Text(
-                  'Vehicle and roadside assistance features will be '
-                  'introduced in later phases. They are not available '
-                  'from this screen yet.',
+                  'Use My Vehicles to add and manage your vehicles. '
+                  'Breakdown reporting and roadside assistance tools '
+                  'will be introduced in later phases.',
                   key: const Key('driver_home_upcoming_message'),
                   style: theme.textTheme.bodyLarge?.copyWith(
                     color: colors.onSurfaceVariant,

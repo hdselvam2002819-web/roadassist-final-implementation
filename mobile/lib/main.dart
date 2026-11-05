@@ -7,6 +7,7 @@ import 'config/app_theme.dart';
 import 'screens/admin/admin_info_screen.dart';
 import 'screens/auth/login_screen.dart';
 import 'screens/driver/driver_home_screen.dart';
+import 'screens/driver/my_vehicles_screen.dart';
 import 'screens/provider/provider_home_screen.dart';
 import 'screens/shared/profile_screen.dart';
 import 'screens/shared/startup_screen.dart';
@@ -16,6 +17,7 @@ import 'services/profile_image_picker.dart';
 import 'services/profile_service.dart';
 import 'services/session_token_coordinator.dart';
 import 'services/token_storage_service.dart';
+import 'services/vehicle_service.dart';
 import 'state/session_controller.dart';
 
 void main() {
@@ -25,6 +27,7 @@ void main() {
   final apiClient = ApiClient(tokenStorage);
   final authService = AuthService(apiClient, tokenStorage);
   final profileService = ProfileService(apiClient);
+  final vehicleService = VehicleService(apiClient);
 
   final sessionController = SessionController(
     authService,
@@ -43,6 +46,7 @@ void main() {
         createStartupGalleryPickerProvider(),
         Provider<AuthService>.value(value: authService),
         Provider<ProfileService>.value(value: profileService),
+        Provider<VehicleService>.value(value: vehicleService),
         ChangeNotifierProvider<SessionController>(
           create: (_) => sessionController,
         ),
@@ -350,7 +354,7 @@ class SessionGate extends StatelessWidget {
   }
 }
 
-enum _AccountDestination { home, profile }
+enum _AccountDestination { home, vehicles, profile }
 
 /// Presentation-only destination selection for one accepted account scope.
 ///
@@ -381,7 +385,9 @@ class _HomeProfileContentState extends State<_HomeProfileContent> {
     final session = context.read<SessionController>();
 
     // A captured callback must not act for an obsolete account session.
-    if (!session.isProfileAccountScopeCurrent(widget.scope)) {
+    if (!session.isProfileAccountScopeCurrent(widget.scope) ||
+        (destination == _AccountDestination.vehicles &&
+            session.currentUser?.role != 'driver')) {
       return;
     }
 
@@ -402,12 +408,12 @@ class _HomeProfileContentState extends State<_HomeProfileContent> {
 
     return Semantics(
       selected: selected,
-      child: OutlinedButton.icon(
+      child: OutlinedButton(
         key: buttonKey,
         onPressed: () => _selectDestination(destination),
         style: OutlinedButton.styleFrom(
-          minimumSize: const Size(112, 52),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          minimumSize: const Size(0, 72),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
           foregroundColor: selected
               ? colors.onPrimaryContainer
               : colors.onSurface,
@@ -420,8 +426,14 @@ class _HomeProfileContentState extends State<_HomeProfileContent> {
             borderRadius: BorderRadius.circular(12),
           ),
         ),
-        icon: Icon(icon),
-        label: Text(label),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon),
+            const SizedBox(height: 4),
+            Text(label, textAlign: TextAlign.center, softWrap: true),
+          ],
+        ),
       ),
     );
   }
@@ -442,35 +454,66 @@ class _HomeProfileContentState extends State<_HomeProfileContent> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            key: const Key('account_home_profile_navigation'),
-            spacing: 12,
-            runSpacing: 12,
-            children: [
-              _destinationButton(
-                context: context,
-                destination: _AccountDestination.home,
-                label: 'Home',
-                icon: Icons.home_outlined,
-                buttonKey: const Key('account_home_button'),
-              ),
-              _destinationButton(
-                context: context,
-                destination: _AccountDestination.profile,
-                label: 'Profile',
-                icon: Icons.person_outline,
-                buttonKey: const Key('account_profile_button'),
-              ),
-            ],
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final buttons = <Widget>[
+                _destinationButton(
+                  context: context,
+                  destination: _AccountDestination.home,
+                  label: 'Home',
+                  icon: Icons.home_outlined,
+                  buttonKey: const Key('account_home_button'),
+                ),
+                if (session.currentUser?.role == 'driver')
+                  _destinationButton(
+                    context: context,
+                    destination: _AccountDestination.vehicles,
+                    label: 'My Vehicles',
+                    icon: Icons.directions_car_outlined,
+                    buttonKey: const Key('account_vehicles_button'),
+                  ),
+                _destinationButton(
+                  context: context,
+                  destination: _AccountDestination.profile,
+                  label: 'Profile',
+                  icon: Icons.person_outline,
+                  buttonKey: const Key('account_profile_button'),
+                ),
+              ];
+
+              final scaledTextSize = MediaQuery.textScalerOf(context).scale(16);
+              final useRow =
+                  constraints.maxWidth >= 300 && scaledTextSize <= 20;
+              final columns = useRow ? buttons.length : 1;
+              final buttonWidth =
+                  (constraints.maxWidth - 8 * (columns - 1)) / columns;
+
+              return Wrap(
+                key: const Key('account_home_profile_navigation'),
+                spacing: 8,
+                runSpacing: 12,
+                children: [
+                  for (final button in buttons)
+                    SizedBox(width: buttonWidth, child: button),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 24),
-          if (_destination == _AccountDestination.home)
-            widget.homeContent
-          else
-            ProfileScreen(
+          switch (_destination) {
+            _AccountDestination.home => widget.homeContent,
+            _AccountDestination.vehicles =>
+              session.currentUser?.role == 'driver'
+                  ? MyVehiclesScreen(
+                      key: const Key('account_vehicles_destination'),
+                      scope: widget.scope,
+                    )
+                  : widget.homeContent,
+            _AccountDestination.profile => ProfileScreen(
               key: const Key('account_profile_destination'),
               scope: widget.scope,
             ),
+          },
         ],
       ),
     );
