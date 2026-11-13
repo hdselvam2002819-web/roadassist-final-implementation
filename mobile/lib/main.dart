@@ -8,10 +8,16 @@ import 'screens/admin/admin_info_screen.dart';
 import 'screens/auth/login_screen.dart';
 import 'screens/driver/driver_home_screen.dart';
 import 'screens/driver/my_vehicles_screen.dart';
+import 'screens/driver/my_requests_screen.dart';
 import 'screens/provider/provider_home_screen.dart';
 import 'screens/shared/profile_screen.dart';
 import 'screens/shared/startup_screen.dart';
+import 'screens/driver/diagnostic_questionnaire_screen.dart';
+import 'services/diagnostic_service.dart';
+import 'services/driver_location_service.dart';
+import 'services/driver_requests_service.dart';
 import 'services/api_client.dart';
+import 'services/assistance_service.dart';
 import 'services/auth_service.dart';
 import 'services/profile_image_picker.dart';
 import 'services/profile_service.dart';
@@ -28,6 +34,10 @@ void main() {
   final authService = AuthService(apiClient, tokenStorage);
   final profileService = ProfileService(apiClient);
   final vehicleService = VehicleService(apiClient);
+  final diagnosticService = DiagnosticService(apiClient);
+  final assistanceService = AssistanceService(apiClient);
+  final driverLocationService = DriverLocationService();
+  final driverRequestsService = DriverRequestsService(apiClient);
 
   final sessionController = SessionController(
     authService,
@@ -47,6 +57,10 @@ void main() {
         Provider<AuthService>.value(value: authService),
         Provider<ProfileService>.value(value: profileService),
         Provider<VehicleService>.value(value: vehicleService),
+        Provider<DiagnosticService>.value(value: diagnosticService),
+        Provider<AssistanceService>.value(value: assistanceService),
+        Provider<DriverLocationService>.value(value: driverLocationService),
+        Provider<DriverRequestsService>.value(value: driverRequestsService),
         ChangeNotifierProvider<SessionController>(
           create: (_) => sessionController,
         ),
@@ -212,6 +226,18 @@ class SessionGate extends StatelessWidget {
 
     final profileScope = session.captureProfileAccountScope();
 
+    // Drivers use a fixed bottom navigation bar.
+    // Keep the existing shell for providers and administrators.
+    if (user.role == 'driver' && profileScope != null) {
+      return _DriverNavigationShell(
+        key: ObjectKey(profileScope),
+        scope: profileScope,
+        homeContent: homeContent,
+        logoutEnabled: !session.isLoading && !session.isLoggingOut,
+        onLogout: () => unawaited(_handleLogout(session, expectedUser: user)),
+      );
+    }
+
     final Widget roleContent = profileScope == null
         ? homeContent
         : _HomeProfileContent(
@@ -354,7 +380,7 @@ class SessionGate extends StatelessWidget {
   }
 }
 
-enum _AccountDestination { home, vehicles, profile }
+enum _AccountDestination { home, vehicles, profile, diagnostics }
 
 /// Presentation-only destination selection for one accepted account scope.
 ///
@@ -374,25 +400,286 @@ class _HomeProfileContent extends StatefulWidget {
   State<_HomeProfileContent> createState() => _HomeProfileContentState();
 }
 
-class _HomeProfileContentState extends State<_HomeProfileContent> {
-  _AccountDestination _destination = _AccountDestination.home;
+enum _DriverDestination { home, vehicles, requests, profile, diagnostics }
 
-  void _selectDestination(_AccountDestination destination) {
-    if (!mounted || destination == _destination) {
+class _DriverNavigationShell extends StatefulWidget {
+  const _DriverNavigationShell({
+    required this.scope,
+    required this.homeContent,
+    required this.logoutEnabled,
+    required this.onLogout,
+    super.key,
+  });
+
+  final ProfileAccountScope scope;
+  final Widget homeContent;
+  final bool logoutEnabled;
+  final VoidCallback onLogout;
+
+  @override
+  State<_DriverNavigationShell> createState() => _DriverNavigationShellState();
+}
+
+class _DriverNavigationShellState extends State<_DriverNavigationShell> {
+  final ScrollController _scrollController = ScrollController();
+
+  _DriverDestination _destination = _DriverDestination.home;
+  bool _diagnosticsOpened = false;
+  bool _requestsActionBusy = false;
+
+  int get _selectedTab => switch (_destination) {
+    _DriverDestination.home => 0,
+    _DriverDestination.vehicles => 1,
+    _DriverDestination.requests => 2,
+    _DriverDestination.profile => 3,
+    _DriverDestination.diagnostics => 0,
+  };
+
+  void _selectDestination(_DriverDestination destination) {
+    if (!mounted || _destination == destination) return;
+    // Keep a driver action mounted until its one-shot POST and GET
+    // reconciliation have settled. Logout still follows session rules.
+    if (_requestsActionBusy && _destination == _DriverDestination.requests) {
       return;
     }
 
     final session = context.read<SessionController>();
 
-    // A captured callback must not act for an obsolete account session.
     if (!session.isProfileAccountScopeCurrent(widget.scope) ||
-        (destination == _AccountDestination.vehicles &&
-            session.currentUser?.role != 'driver')) {
+        session.currentUser?.role != 'driver' ||
+        session.isLoggingOut) {
       return;
+    }
+
+    FocusScope.of(context).unfocus();
+
+    setState(() {
+      _destination = destination;
+
+      if (destination == _DriverDestination.diagnostics) {
+        _diagnosticsOpened = true;
+      }
+    });
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scrollController.hasClients) {
+        _scrollController.jumpTo(0);
+      }
+    });
+  }
+
+  Widget _buildDriverContent(SessionController session) {
+    return KeyedSubtree(
+      key: ValueKey<String>('authenticated:${session.currentUser!.id}:driver'),
+      child: ConstrainedBox(
+        key: const Key('account_home_profile_content'),
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Keep the diagnostic screen mounted after its first opening.
+            // Offstage retains saved reports and retry state.
+            if (_diagnosticsOpened)
+              Offstage(
+                offstage: _destination != _DriverDestination.diagnostics,
+                child: ExcludeFocus(
+                  excluding: _destination != _DriverDestination.diagnostics,
+                  child: TickerMode(
+                    enabled: _destination == _DriverDestination.diagnostics,
+                    child: DiagnosticQuestionnaireScreen(
+                      key: ObjectKey(widget.scope),
+                      scope: widget.scope,
+                      visible: _destination == _DriverDestination.diagnostics,
+                      onBackToHome: () =>
+                          _selectDestination(_DriverDestination.home),
+                      onOpenMyRequests: () =>
+                          _selectDestination(_DriverDestination.requests),
+                    ),
+                  ),
+                ),
+              ),
+
+            if (_destination != _DriverDestination.diagnostics)
+              switch (_destination) {
+                _DriverDestination.home => Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    widget.homeContent,
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      key: const Key('driver_report_breakdown_button'),
+                      onPressed: () =>
+                          _selectDestination(_DriverDestination.diagnostics),
+                      child: const Text('Report a breakdown'),
+                    ),
+                  ],
+                ),
+
+                _DriverDestination.vehicles => MyVehiclesScreen(
+                  key: const Key('account_vehicles_destination'),
+                  scope: widget.scope,
+                ),
+
+                _DriverDestination.requests => MyRequestsScreen(
+                  key: ObjectKey(widget.scope),
+                  service: context.read<DriverRequestsService>(),
+                  isSessionCurrent: () =>
+                      session.isProfileAccountScopeCurrent(widget.scope) &&
+                      session.currentUser?.role == 'driver' &&
+                      !session.isLoggingOut,
+                  onReportBreakdown: () =>
+                      _selectDestination(_DriverDestination.diagnostics),
+                  onBackToHome: () =>
+                      _selectDestination(_DriverDestination.home),
+                  onActionBusyChanged: (busy) {
+                    if (mounted && _requestsActionBusy != busy) {
+                      setState(() => _requestsActionBusy = busy);
+                    }
+                  },
+                ),
+
+                _DriverDestination.profile => ProfileScreen(
+                  key: const Key('account_profile_destination'),
+                  scope: widget.scope,
+                ),
+
+                _DriverDestination.diagnostics => const SizedBox.shrink(),
+              },
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final session = context.watch<SessionController>();
+
+    // Never display content from an obsolete account session.
+    if (!session.isProfileAccountScopeCurrent(widget.scope) ||
+        session.currentUser?.role != 'driver') {
+      return const SizedBox.shrink();
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('RoadAssist'),
+        automaticallyImplyLeading: false,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: TextButton.icon(
+              key: const Key('authenticated_logout_button'),
+              onPressed: widget.logoutEnabled ? widget.onLogout : null,
+              style: TextButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                foregroundColor: Theme.of(context).colorScheme.onSurface,
+                textStyle: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              icon: const Icon(Icons.logout),
+              label: const Text('Logout'),
+            ),
+          ),
+        ],
+      ),
+
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            controller: _scrollController,
+            padding: const EdgeInsets.all(24),
+            child: Center(child: _buildDriverContent(session)),
+          ),
+        ),
+      ),
+
+      bottomNavigationBar: NavigationBar(
+        key: const Key('account_home_profile_navigation'),
+        selectedIndex: _selectedTab,
+        onDestinationSelected: (index) {
+          switch (index) {
+            case 0:
+              _selectDestination(_DriverDestination.home);
+            case 1:
+              _selectDestination(_DriverDestination.vehicles);
+            case 2:
+              _selectDestination(_DriverDestination.requests);
+            case 3:
+              _selectDestination(_DriverDestination.profile);
+          }
+        },
+        destinations: const [
+          NavigationDestination(
+            key: Key('account_home_button'),
+            icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home),
+            label: 'Home',
+          ),
+          NavigationDestination(
+            key: Key('account_vehicles_button'),
+            icon: Icon(Icons.directions_car_outlined),
+            selectedIcon: Icon(Icons.directions_car),
+            label: 'My Vehicles',
+          ),
+          NavigationDestination(
+            key: Key('account_requests_button'),
+            icon: Icon(Icons.receipt_long_outlined),
+            selectedIcon: Icon(Icons.receipt_long),
+            label: 'My Requests',
+          ),
+          NavigationDestination(
+            key: Key('account_profile_button'),
+            icon: Icon(Icons.person_outline),
+            selectedIcon: Icon(Icons.person),
+            label: 'Profile',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HomeProfileContentState extends State<_HomeProfileContent> {
+  _AccountDestination _destination = _AccountDestination.home;
+  bool _diagnosticsOpened = false;
+
+  void _selectDestination(_AccountDestination destination) {
+    if (!mounted || destination == _destination) return;
+
+    final session = context.read<SessionController>();
+    final driverOnly =
+        destination == _AccountDestination.vehicles ||
+        destination == _AccountDestination.diagnostics;
+
+    if (!session.isProfileAccountScopeCurrent(widget.scope) ||
+        (driverOnly && session.currentUser?.role != 'driver')) {
+      return;
+    }
+
+    if (_destination == _AccountDestination.diagnostics ||
+        destination == _AccountDestination.diagnostics) {
+      FocusScope.of(context).unfocus();
+      final position = Scrollable.maybeOf(context)?.position;
+      if (position != null && position.hasContentDimensions) {
+        position.jumpTo(position.minScrollExtent);
+      }
     }
 
     setState(() {
       _destination = destination;
+      if (destination == _AccountDestination.diagnostics) {
+        _diagnosticsOpened = true;
+      }
     });
   }
 
@@ -500,20 +787,53 @@ class _HomeProfileContentState extends State<_HomeProfileContent> {
             },
           ),
           const SizedBox(height: 24),
-          switch (_destination) {
-            _AccountDestination.home => widget.homeContent,
-            _AccountDestination.vehicles =>
-              session.currentUser?.role == 'driver'
-                  ? MyVehiclesScreen(
-                      key: const Key('account_vehicles_destination'),
-                      scope: widget.scope,
-                    )
-                  : widget.homeContent,
-            _AccountDestination.profile => ProfileScreen(
-              key: const Key('account_profile_destination'),
-              scope: widget.scope,
+          if (_diagnosticsOpened && session.currentUser?.role == 'driver')
+            Offstage(
+              offstage: _destination != _AccountDestination.diagnostics,
+              child: ExcludeFocus(
+                excluding: _destination != _AccountDestination.diagnostics,
+                child: TickerMode(
+                  enabled: _destination == _AccountDestination.diagnostics,
+                  child: DiagnosticQuestionnaireScreen(
+                    key: ObjectKey(widget.scope),
+                    scope: widget.scope,
+                    visible: _destination == _AccountDestination.diagnostics,
+                    onBackToHome: () =>
+                        _selectDestination(_AccountDestination.home),
+                  ),
+                ),
+              ),
             ),
-          },
+          if (_destination != _AccountDestination.diagnostics)
+            switch (_destination) {
+              _AccountDestination.home => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  widget.homeContent,
+                  if (session.currentUser?.role == 'driver') ...[
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      key: const Key('driver_report_breakdown_button'),
+                      onPressed: () =>
+                          _selectDestination(_AccountDestination.diagnostics),
+                      child: const Text('Report a breakdown'),
+                    ),
+                  ],
+                ],
+              ),
+              _AccountDestination.vehicles =>
+                session.currentUser?.role == 'driver'
+                    ? MyVehiclesScreen(
+                        key: const Key('account_vehicles_destination'),
+                        scope: widget.scope,
+                      )
+                    : widget.homeContent,
+              _AccountDestination.profile => ProfileScreen(
+                key: const Key('account_profile_destination'),
+                scope: widget.scope,
+              ),
+              _AccountDestination.diagnostics => const SizedBox.shrink(),
+            },
         ],
       ),
     );

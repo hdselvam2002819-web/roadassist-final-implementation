@@ -45,6 +45,43 @@ class ApiConfig {
     r'^/api/vehicles/[1-9][0-9]*/$',
   );
 
+  // Driver structured diagnostics.
+  static const String diagnosticCategoriesEndpoint =
+      '/api/diagnostics/v1/categories/';
+  static const String diagnosticQuestionsEndpoint =
+      '/api/diagnostics/v1/questions/';
+  static const String diagnosticTroubleshootEndpoint =
+      '/api/diagnostics/v1/troubleshoot/';
+
+  // Direct assistance: save a report without troubleshooting.
+  static const String diagnosticSkipEndpoint = '/api/diagnostics/v1/skip/';
+
+  // Driver assistance requests and request history.
+  static const String serviceRequestsEndpoint = '/api/service-requests/';
+  static const String assistanceEligibilityEndpoint =
+      '${serviceRequestsEndpoint}eligibility/';
+
+  static String serviceRequestDetailEndpoint(int id) {
+    if (id <= 0) {
+      throw ArgumentError.value(id, 'id', 'Must be positive.');
+    }
+    return '$serviceRequestsEndpoint$id/';
+  }
+
+  static String serviceRequestCancelEndpoint(int id) {
+    return '${serviceRequestDetailEndpoint(id)}cancel/';
+  }
+
+  static String serviceRequestConfirmCompletionEndpoint(int id) {
+    return '${serviceRequestDetailEndpoint(id)}confirm-completion/';
+  }
+
+  // Only the specific protected detail GET gets bounded JWT renewal.
+  // POST endpoints are intentionally NOT auto-retried.
+  static final RegExp _serviceRequestDetailPath = RegExp(
+    r'^/api/service-requests/[1-9][0-9]*/$',
+  );
+
   // Public endpoints must not receive a stored access token.
   static const Set<String> _publicEndpoints = {
     healthEndpoint,
@@ -66,11 +103,15 @@ class ApiConfig {
   static const Set<String> _autoRefreshGetEndpoints = {
     meEndpoint,
     vehiclesEndpoint,
+    diagnosticCategoriesEndpoint,
+    diagnosticQuestionsEndpoint,
+    serviceRequestsEndpoint,
+    assistanceEligibilityEndpoint,
   };
-
   static bool isAutoRefreshGetEndpoint(String path) {
     return _autoRefreshGetEndpoints.contains(path) ||
-        _vehicleDetailPath.firstMatch(path)?.group(0) == path;
+        _vehicleDetailPath.firstMatch(path)?.group(0) == path ||
+        _serviceRequestDetailPath.hasMatch(path);
   }
 
   // Network timeouts

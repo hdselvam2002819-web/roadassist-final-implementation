@@ -91,9 +91,9 @@ class DriverHomeScreen extends StatelessWidget {
                 const Divider(height: 1),
                 const SizedBox(height: 16),
                 Text(
-                  'Use My Vehicles to add and manage your vehicles. '
-                  'Breakdown reporting and roadside assistance tools '
-                  'will be introduced in later phases.',
+                  'Use My Vehicles to manage your vehicles. '
+                  'Report a breakdown to get preliminary safety guidance '
+                  'based on what you have already noticed.',
                   key: const Key('driver_home_upcoming_message'),
                   style: theme.textTheme.bodyLarge?.copyWith(
                     color: colors.onSurfaceVariant,

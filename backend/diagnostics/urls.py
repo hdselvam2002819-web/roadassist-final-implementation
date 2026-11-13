@@ -6,42 +6,65 @@ from .views import (
     IssueReportDetailView,
     IssueReportListView,
     IssueReportOutcomeView,
+    StructuredIssueCategoryListView,
+    StructuredQuestionsView,
+    StructuredSkipView,
+    StructuredTroubleshootView,
     TroubleshootView,
 )
 
-
-app_name = 'diagnostics'
+app_name = "diagnostics"
 
 
 urlpatterns = [
     path(
-        'categories/',
+        "v1/categories/",
+        StructuredIssueCategoryListView.as_view(),
+        name="structured-category-list",
+    ),
+    path(
+        "v1/questions/",
+        StructuredQuestionsView.as_view(),
+        name="structured-questions",
+    ),
+    path(
+        "v1/troubleshoot/",
+        StructuredTroubleshootView.as_view(),
+        name="structured-troubleshoot",
+    ),
+    path(
+        "v1/skip/",
+        StructuredSkipView.as_view(),
+        name="structured-skip",
+    ),
+    path(
+        "categories/",
         IssueCategoryListView.as_view(),
-        name='category-list',
+        name="category-list",
     ),
     path(
-        'fault-areas/',
+        "fault-areas/",
         FaultAreaListView.as_view(),
-        name='fault-area-list',
+        name="fault-area-list",
     ),
     path(
-        'troubleshoot/',
+        "troubleshoot/",
         TroubleshootView.as_view(),
-        name='troubleshoot',
+        name="troubleshoot",
     ),
     path(
-        'reports/',
+        "reports/",
         IssueReportListView.as_view(),
-        name='report-list',
+        name="report-list",
     ),
     path(
-        'reports/<int:pk>/',
+        "reports/<int:pk>/",
         IssueReportDetailView.as_view(),
-        name='report-detail',
+        name="report-detail",
     ),
     path(
-        'reports/<int:pk>/outcome/',
+        "reports/<int:pk>/outcome/",
         IssueReportOutcomeView.as_view(),
-        name='report-outcome',
+        name="report-outcome",
     ),
 ]

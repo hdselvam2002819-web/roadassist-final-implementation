@@ -434,6 +434,7 @@ class ApiClient {
     Map<String, dynamic>? queryParameters,
     bool isStaged = false,
     String? stagedAccessToken,
+    bool preserveDiagnosticErrorBody = false,
   }) async {
     final context = _newContext(
       isStaged: isStaged,
@@ -445,7 +446,19 @@ class ApiClient {
         path,
         data: data,
         queryParameters: queryParameters,
-        options: Options(method: method, extra: {_contextKey: context}),
+        options: Options(
+          method: method,
+          extra: {_contextKey: context},
+          contentType: preserveDiagnosticErrorBody
+              ? Headers.jsonContentType
+              : null,
+          validateStatus: preserveDiagnosticErrorBody
+              ? (status) =>
+                    status == 200 ||
+                    status == 201 ||
+                    (status != null && status >= 400 && status < 600)
+              : null,
+        ),
       );
 
       _requireCurrentResult(context);
@@ -571,6 +584,37 @@ class ApiClient {
 
   Future<Response<dynamic>> post(String path, {Object? data}) {
     return _performRequest(() => _send('POST', path, data: data));
+  }
+
+  /// Keep structured diagnostic error guidance available to its service.
+  /// This is a fixed protected POST, not a generic status-mapping override.
+  Future<Response<dynamic>> postStructuredDiagnostics(
+    Map<String, Object> data,
+  ) {
+    return _performRequest(
+      () => _send(
+        'POST',
+        ApiConfig.diagnosticTroubleshootEndpoint,
+        data: data,
+        preserveDiagnosticErrorBody: true,
+      ),
+    );
+  }
+
+  /// Save a skipped-troubleshooting report.
+  ///
+  /// Preserve the response body when Django confirms a save
+  /// but cannot return the complete report (HTTP 503).
+  /// Never automatically retry a protected POST.
+  Future<Response<dynamic>> postSkippedDiagnostics(Map<String, Object> data) {
+    return _performRequest(
+      () => _send(
+        'POST',
+        ApiConfig.diagnosticSkipEndpoint,
+        data: data,
+        preserveDiagnosticErrorBody: true,
+      ),
+    );
   }
 
   Future<Response<dynamic>> patch(String path, {Object? data}) {

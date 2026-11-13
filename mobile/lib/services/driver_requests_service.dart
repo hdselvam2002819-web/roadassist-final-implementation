@@ -1,0 +1,349 @@
+import '../config/api_config.dart';
+import 'api_client.dart';
+import 'api_exception.dart';
+
+/// A provider is visible to a driver only after Django has accepted one.
+class DriverRequestProvider {
+  const DriverRequestProvider({
+    required this.name,
+    required this.phone,
+    required this.area,
+    required this.type,
+  });
+
+  final String name;
+  final String phone;
+  final String area;
+  final String type;
+}
+
+class DriverRequestEvent {
+  const DriverRequestEvent({
+    required this.status,
+    required this.label,
+    required this.note,
+    required this.timestamp,
+  });
+
+  final String status;
+  final String label;
+  final String note;
+  final DateTime? timestamp;
+}
+
+/// Validated, driver-owned data received from the authenticated Django API.
+/// The UI never guesses that a payment was made or a provider accepted.
+class DriverRequestInfo {
+  const DriverRequestInfo({
+    required this.id,
+    required this.vehicleId,
+    required this.reportId,
+    required this.vehicleLabel,
+    required this.categoryName,
+    required this.issueDescription,
+    required this.status,
+    required this.statusLabel,
+    required this.assistanceType,
+    required this.urgency,
+    required this.address,
+    required this.latitude,
+    required this.longitude,
+    required this.driverNotes,
+    required this.requestedAt,
+    required this.provider,
+    required this.paymentEligible,
+    required this.history,
+    this.breakdownPlaceLabel,
+  });
+
+  final int id;
+  final int vehicleId;
+  final int reportId;
+  final String vehicleLabel;
+  final String categoryName;
+  final String issueDescription;
+  final String status;
+  final String statusLabel;
+  final String? assistanceType; // May be null on permitted legacy records.
+  final String urgency;
+  final String address;
+  final String? breakdownPlaceLabel;
+  final double latitude;
+  final double longitude;
+  final String driverNotes;
+  final DateTime? requestedAt;
+  final DriverRequestProvider? provider;
+  final bool paymentEligible;
+  final List<DriverRequestEvent> history;
+
+  String get breakdownLocationLabel {
+    final label = breakdownPlaceLabel?.trim();
+    return label == null || label.isEmpty
+        ? 'Coordinates: ${latitude.toStringAsFixed(6)}, '
+              '${longitude.toStringAsFixed(6)}'
+        : label;
+  }
+
+  bool get canCancel =>
+      provider == null && (status == 'requested' || status == 'matched');
+
+  bool get canConfirmCompletion =>
+      status == 'awaiting_driver_confirmation' && provider != null;
+
+  bool get isCompletedAwaitingPayment =>
+      status == 'completed' && paymentEligible;
+
+  String get assistanceLabel => switch (assistanceType) {
+    'assessment' => 'Roadside assistance',
+    'recovery' => 'Recovery / towing',
+    _ => 'Not recorded (legacy request)',
+  };
+}
+
+/// Server-authoritative request history and permitted driver actions.
+/// POST actions are never retried here, even if a response is ambiguous.
+class DriverRequestsService {
+  DriverRequestsService(this._api);
+
+  final ApiClient _api;
+
+  Future<List<DriverRequestInfo>> listRequests() async {
+    final response = await _api.get(ApiConfig.serviceRequestsEndpoint);
+    if (response.statusCode != 200) {
+      throw const ApiException('Could not load your assistance requests.');
+    }
+    final root = _map(response.data);
+    final rows = response.data is List ? response.data : root?['results'];
+    if (rows is! List) {
+      throw const ApiException('The request list could not be verified.');
+    }
+    final requests = <DriverRequestInfo>[];
+    for (final row in rows) {
+      requests.add(_parseRequest(row));
+    }
+    requests.sort((a, b) {
+      final at = a.requestedAt;
+      final bt = b.requestedAt;
+      if (at != null && bt != null) {
+        final byDate = bt.compareTo(at);
+        if (byDate != 0) {
+          return byDate;
+        }
+      }
+      return b.id.compareTo(a.id);
+    });
+    return List<DriverRequestInfo>.unmodifiable(requests);
+  }
+
+  Future<DriverRequestInfo> requestDetail(int id) async {
+    final response = await _api.get(ApiConfig.serviceRequestDetailEndpoint(id));
+    if (response.statusCode != 200) {
+      throw const ApiException('Could not load request details.');
+    }
+    final request = _parseRequest(response.data);
+    if (request.id != id) {
+      throw const ApiException('The request details could not be verified.');
+    }
+    return request;
+  }
+
+  Future<DriverRequestInfo> cancel(int id) async {
+    final response = await _api.post(
+      ApiConfig.serviceRequestCancelEndpoint(id),
+    );
+    return _confirmedAction(
+      response.statusCode,
+      response.data,
+      id,
+      'cancelled',
+    );
+  }
+
+  Future<DriverRequestInfo> confirmCompletion(int id) async {
+    final response = await _api.post(
+      ApiConfig.serviceRequestConfirmCompletionEndpoint(id),
+    );
+    return _confirmedAction(
+      response.statusCode,
+      response.data,
+      id,
+      'completed',
+    );
+  }
+
+  DriverRequestInfo _confirmedAction(
+    int? statusCode,
+    Object? responseData,
+    int expectedId,
+    String expectedStatus,
+  ) {
+    final root = _map(responseData);
+    if (statusCode != 200 || root?['service_request'] == null) {
+      throw const ApiException(
+        'The server did not confirm the action. Check the latest request status.',
+      );
+    }
+    final updated = _parseRequest(root!['service_request']);
+    if (updated.id != expectedId || updated.status != expectedStatus) {
+      throw const ApiException(
+        'The server did not confirm the action. Check the latest request status.',
+      );
+    }
+    return updated;
+  }
+
+  static DriverRequestInfo _parseRequest(Object? value) {
+    final row = _map(value);
+    final vehicle = _map(row?['vehicle']);
+    final report = _map(row?['issue_report']);
+    final id = _positiveInt(row?['id']);
+    final vehicleId = _positiveInt(vehicle?['id']);
+    final reportId = _positiveInt(report?['id']);
+    final status = _nonempty(row?['status']);
+    final lat = _coordinate(row?['breakdown_latitude'], -90, 90);
+    final lon = _coordinate(row?['breakdown_longitude'], -180, 180);
+    final address = row?['breakdown_address'];
+    final placeLabel = _readPlaceLabel(row?['breakdown_place_label']);
+    final notes = row?['driver_notes'];
+    final historyData = row?['status_history'];
+    final assistanceType = row?['assistance_type'];
+    final eligible = row?['payment_eligible'];
+    if (id == null ||
+        vehicleId == null ||
+        reportId == null ||
+        status == null ||
+        lat == null ||
+        lon == null ||
+        address is! String ||
+        notes is! String ||
+        historyData is! List ||
+        eligible is! bool ||
+        (assistanceType != null &&
+            assistanceType != 'assessment' &&
+            assistanceType != 'recovery')) {
+      throw const ApiException('The request details could not be verified.');
+    }
+
+    final events = <DriverRequestEvent>[];
+    for (final item in historyData) {
+      final event = _map(item);
+      final eventStatus = _nonempty(event?['status']);
+      final eventNote = event?['note'];
+      if (_positiveInt(event?['id']) == null ||
+          eventStatus == null ||
+          eventNote is! String) {
+        throw const ApiException('The request history could not be verified.');
+      }
+      events.add(
+        DriverRequestEvent(
+          status: eventStatus,
+          label:
+              _nonempty(event?['status_display']) ?? _labelStatus(eventStatus),
+          note: eventNote,
+          timestamp: _date(event?['created_at']),
+        ),
+      );
+    }
+
+    DriverRequestProvider? provider;
+    if (row?['accepted_provider'] != null) {
+      final data = _map(row?['accepted_provider']);
+      if (_positiveInt(data?['id']) == null ||
+          _nonempty(data?['business_name']) == null) {
+        throw const ApiException(
+          'The accepted provider could not be verified.',
+        );
+      }
+      provider = DriverRequestProvider(
+        name: _nonempty(data?['business_name'])!,
+        phone: _nonempty(data?['contact_number']) ?? '',
+        area: _nonempty(data?['city_or_area']) ?? '',
+        type: _nonempty(data?['provider_type_display']) ?? 'Service provider',
+      );
+    }
+
+    final registration = _nonempty(vehicle?['registration_number']);
+    final make = _nonempty(vehicle?['make']);
+    final model = _nonempty(vehicle?['model']);
+    final vehicleName = [make, model].whereType<String>().join(' ');
+    final vehicleLabel = [
+      if (vehicleName.isNotEmpty) vehicleName,
+      ?registration,
+    ].join(' · ');
+
+    return DriverRequestInfo(
+      id: id,
+      vehicleId: vehicleId,
+      reportId: reportId,
+      vehicleLabel: vehicleLabel.isEmpty ? 'Vehicle #$vehicleId' : vehicleLabel,
+      categoryName: _nonempty(row?['issue_category_name']) ?? 'Vehicle issue',
+      issueDescription: _nonempty(report?['description']) ?? '',
+      status: status,
+      statusLabel: _nonempty(row?['status_display']) ?? _labelStatus(status),
+      assistanceType: assistanceType as String?,
+      urgency:
+          _nonempty(row?['urgency_level_display']) ??
+          _nonempty(row?['urgency_level']) ??
+          'Not specified',
+      address: address,
+      breakdownPlaceLabel: placeLabel,
+      latitude: lat,
+      longitude: lon,
+      driverNotes: notes,
+      requestedAt: _date(row?['requested_at']),
+      provider: provider,
+      paymentEligible: eligible,
+      history: List<DriverRequestEvent>.unmodifiable(events),
+    );
+  }
+
+  static String? _readPlaceLabel(Object? value) {
+    if (value == null) {
+      return null;
+    }
+    if (value is! String ||
+        RegExp(r'[\x00-\x1F\x7F-\x9F\u2028\u2029]').hasMatch(value) ||
+        value.trim().runes.length > 500) {
+      throw const ApiException('The request details could not be verified.');
+    }
+
+    final label = value.trim();
+    return label.isEmpty ? null : label;
+  }
+
+  static String _labelStatus(String status) => status
+      .split('_')
+      .map(
+        (word) => word.isEmpty
+            ? word
+            : '${word[0].toUpperCase()}${word.substring(1)}',
+      )
+      .join(' ');
+
+  static Map<String, dynamic>? _map(Object? value) {
+    if (value is! Map || value.keys.any((key) => key is! String)) {
+      return null;
+    }
+    return value.cast<String, dynamic>();
+  }
+
+  static int? _positiveInt(Object? value) =>
+      value is int && value > 0 ? value : null;
+
+  static String? _nonempty(Object? value) =>
+      value is String && value.trim().isNotEmpty ? value.trim() : null;
+
+  static double? _coordinate(Object? value, double min, double max) {
+    if (value is! num && value is! String) {
+      return null;
+    }
+    final number = double.tryParse(value.toString());
+    if (number == null || !number.isFinite || number < min || number > max) {
+      return null;
+    }
+    return number;
+  }
+
+  static DateTime? _date(Object? value) =>
+      value is String ? DateTime.tryParse(value)?.toLocal() : null;
+}

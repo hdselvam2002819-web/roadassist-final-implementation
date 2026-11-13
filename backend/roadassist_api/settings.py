@@ -196,3 +196,5 @@ MAILERS = {
 
 # Verification and password-reset tokens remain valid for 24 hours.
 PASSWORD_RESET_TIMEOUT = 60 * 60 * 24
+
+ROADASSIST_LEGACY_DIAGNOSTICS_ENABLED = True

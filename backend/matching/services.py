@@ -1,5 +1,5 @@
 from decimal import Decimal
-from math import asin, cos, radians, sin, sqrt
+from math import asin, cos, isfinite, radians, sin, sqrt
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -8,6 +8,10 @@ from providers.models import ProviderCapability
 
 from .models import ProviderMatch
 
+from service_requests.safety import (
+    AssistanceType,
+    request_matching_context,
+)
 
 EARTH_RADIUS_KM = 6371
 PROXIMITY_REFERENCE_KM = 15.0
@@ -33,9 +37,7 @@ def calculate_distance_km(
 
     haversine_value = (
         sin(latitude_difference / 2) ** 2
-        + cos(latitude_1)
-        * cos(latitude_2)
-        * sin(longitude_difference / 2) ** 2
+        + cos(latitude_1) * cos(latitude_2) * sin(longitude_difference / 2) ** 2
     )
 
     haversine_value = max(0.0, min(1.0, haversine_value))
@@ -45,25 +47,109 @@ def calculate_distance_km(
     return EARTH_RADIUS_KM * central_angle
 
 
-def get_fault_area_score(service_request, capability):
-    """
-    Return fault-area points or None when the capability is unsuitable.
-    """
+def get_fault_area_score(service_request, capability, *, legacy=False):
     request_fault_area = service_request.possible_fault_area
 
-    if request_fault_area:
-        if capability.fault_area_id:
-            if capability.fault_area_id == request_fault_area.id:
-                return 20, (
-                    f'exact {request_fault_area.name} capability'
-                )
-
+    if request_fault_area is not None:
+        if capability.fault_area_id is not None:
+            if capability.fault_area_id == request_fault_area.pk:
+                return 20, (f"declared {request_fault_area.name} capability")
             return None
 
-        return 10, 'general capability for this issue category'
+        return 10, "declared general capability for this issue category"
 
-    return 15, (
-        'suitable capability where no specific fault area was identified'
+    if capability.fault_area_id is not None:
+        if legacy:
+            # Preserve the scope of an already-issued legacy offer.
+            # Do not describe this as a new general capability declaration.
+            return 15, "legacy limited component capability"
+        return None
+
+    return 15, "declared general capability; no specific fault identified"
+
+
+def evaluate_declared_capability(service_request, capability, context):
+    """
+    Revalidate actual declarations. Distance remains a generation-time check.
+    """
+    provider = capability.provider_profile
+
+    if (
+        not capability.is_active
+        or capability.issue_category_id != service_request.issue_category_id
+        or capability.vehicle_type != context["vehicle_type"]
+        or not provider.is_active
+        or not provider.is_verified
+        or not provider.is_available
+        or not provider.user.is_active
+        or provider.user.role != "provider"
+        or (
+            capability.fault_area_id is not None
+            and capability.fault_area.issue_category_id != capability.issue_category_id
+        )
+        or (context["emergency"] and not capability.can_handle_emergency)
+    ):
+        return None
+
+    fuels = capability.supported_fuel_types
+    services = capability.assistance_types
+
+    if not isinstance(fuels, list) or not isinstance(services, list):
+        return None
+
+    if context["legacy"]:
+        # Empty migrated fields do not invalidate an existing offer.
+        # A later explicit fuel restriction is nevertheless respected.
+        if fuels and context["fuel_type"] not in fuels:
+            return None
+    else:
+        if (
+            context["fuel_type"] not in fuels
+            or context["assistance_type"] not in services
+        ):
+            return None
+    if not context["legacy"]:
+        try:
+            latitude = float(provider.latitude)
+            longitude = float(provider.longitude)
+            target_latitude = float(service_request.breakdown_latitude)
+            target_longitude = float(service_request.breakdown_longitude)
+            radius_km = float(provider.service_radius_km)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+        values = (
+            latitude,
+            longitude,
+            target_latitude,
+            target_longitude,
+            radius_km,
+        )
+
+        if (
+            not all(isfinite(value) for value in values)
+            or not -90 <= latitude <= 90
+            or not -180 <= longitude <= 180
+            or not -90 <= target_latitude <= 90
+            or not -180 <= target_longitude <= 180
+            or radius_km <= 0
+        ):
+            return None
+
+        distance_km = calculate_distance_km(
+            target_latitude,
+            target_longitude,
+            latitude,
+            longitude,
+        )
+
+        if not isfinite(distance_km) or distance_km > radius_km:
+            return None
+
+    return get_fault_area_score(
+        service_request,
+        capability,
+        legacy=context["legacy"],
     )
 
 
@@ -72,16 +158,29 @@ def build_match_reason(
     provider,
     fault_reason,
     distance_km,
+    context,
 ):
-    vehicle_type = service_request.vehicle.get_vehicle_type_display()
+    if context["legacy"]:
+        scope = (
+            "legacy capability scope; fuel compatibility and "
+            "assessment/recovery service scope are not verified"
+        )
+    else:
+        scope = (
+            f'declared fuel {context["fuel_type"]}; '
+            f'declared service {context["assistance_type"]}'
+        )
 
     return (
-        f'Matched {service_request.issue_category.name}; '
-        f'{fault_reason}; '
-        f'supports {vehicle_type}; '
-        f'provider active, verified and available; '
-        f'{distance_km:.2f} km away within '
-        f'{provider.service_radius_km} km service radius.'
+        f"Matched {service_request.issue_category.name}; "
+        f"{fault_reason}; "
+        f'declared vehicle type {context["vehicle_type"]}; '
+        f"{scope}; "
+        f"provider active, verified and available; "
+        f"{distance_km:.2f} km away at matching time within "
+        f"{provider.service_radius_km} km service radius. "
+        "Capability declarations do not establish emergency-rescue "
+        "or dangerous high-voltage qualifications."
     )
 
 
@@ -94,39 +193,41 @@ def generate_provider_matches(service_request):
     The ServiceRequest status and accepted provider are not changed.
     """
     if not service_request.pk:
-        raise ValidationError(
-            'The ServiceRequest must be saved before matching.'
-        )
+        raise ValidationError("The ServiceRequest must be saved before matching.")
 
     if (
         service_request.breakdown_latitude is None
         or service_request.breakdown_longitude is None
     ):
         raise ValidationError(
-            'The ServiceRequest must have breakdown latitude and longitude.'
+            "The ServiceRequest must have breakdown latitude and longitude."
         )
 
+    context = request_matching_context(service_request)
+
     capabilities = (
-        ProviderCapability.objects
-        .select_related(
-            'provider_profile',
-            'issue_category',
-            'fault_area',
+        ProviderCapability.objects.select_related(
+            "provider_profile",
+            "provider_profile__user",
+            "issue_category",
+            "fault_area",
         )
         .filter(
             is_active=True,
             issue_category=service_request.issue_category,
-            vehicle_type=service_request.vehicle.vehicle_type,
+            vehicle_type=context["vehicle_type"],
             provider_profile__is_active=True,
             provider_profile__is_verified=True,
             provider_profile__is_available=True,
             provider_profile__latitude__isnull=False,
             provider_profile__longitude__isnull=False,
+            provider_profile__user__is_active=True,
+            provider_profile__user__role="provider",
         )
-        .order_by('provider_profile_id', 'id')
+        .order_by("provider_profile_id", "id")
     )
 
-    if service_request.urgency_level == 'emergency':
+    if context["emergency"]:
         capabilities = capabilities.filter(can_handle_emergency=True)
 
     best_candidate_by_provider = {}
@@ -134,9 +235,10 @@ def generate_provider_matches(service_request):
     for capability in capabilities:
         provider = capability.provider_profile
 
-        fault_result = get_fault_area_score(
+        fault_result = evaluate_declared_capability(
             service_request,
             capability,
+            context,
         )
 
         if fault_result is None:
@@ -160,32 +262,26 @@ def generate_provider_matches(service_request):
             continue
 
         distance_score = 15 * (
-            1 - min(distance_km, PROXIMITY_REFERENCE_KM)
-            / PROXIMITY_REFERENCE_KM
+            1 - min(distance_km, PROXIMITY_REFERENCE_KM) / PROXIMITY_REFERENCE_KM
         )
         distance_score = max(0, min(15, distance_score))
 
-        match_score = (
-            30
-            + 25
-            + fault_score
-            + 10
-            + distance_score
-        )
+        match_score = 30 + 25 + fault_score + 10 + distance_score
 
         rounded_distance = round(distance_km, 2)
         rounded_score = round(match_score, 2)
 
         candidate = {
-            'provider_profile': provider,
-            'matched_capability': capability,
-            'distance_km': rounded_distance,
-            'match_score': rounded_score,
-            'match_reason': build_match_reason(
+            "provider_profile": provider,
+            "matched_capability": capability,
+            "distance_km": rounded_distance,
+            "match_score": rounded_score,
+            "match_reason": build_match_reason(
                 service_request,
                 provider,
                 fault_reason,
                 rounded_distance,
+                context=context,
             ),
         }
 
@@ -196,12 +292,12 @@ def generate_provider_matches(service_request):
             continue
 
         current_sort_value = (
-            current_candidate['match_score'],
-            -current_candidate['distance_km'],
+            current_candidate["match_score"],
+            -current_candidate["distance_km"],
         )
         new_sort_value = (
-            candidate['match_score'],
-            -candidate['distance_km'],
+            candidate["match_score"],
+            -candidate["distance_km"],
         )
 
         if new_sort_value > current_sort_value:
@@ -210,31 +306,25 @@ def generate_provider_matches(service_request):
     ranked_candidates = sorted(
         best_candidate_by_provider.values(),
         key=lambda candidate: (
-            -candidate['match_score'],
-            candidate['distance_km'],
-            candidate['provider_profile'].id,
+            -candidate["match_score"],
+            candidate["distance_km"],
+            candidate["provider_profile"].id,
         ),
     )
 
-    ProviderMatch.objects.filter(
-        service_request=service_request
-    ).delete()
+    ProviderMatch.objects.filter(service_request=service_request).delete()
 
     matches_to_create = []
 
     for rank, candidate in enumerate(ranked_candidates, start=1):
         provider_match = ProviderMatch(
             service_request=service_request,
-            provider_profile=candidate['provider_profile'],
-            matched_capability=candidate['matched_capability'],
-            distance_km=Decimal(
-                str(candidate['distance_km'])
-            ),
-            match_score=Decimal(
-                str(candidate['match_score'])
-            ),
+            provider_profile=candidate["provider_profile"],
+            matched_capability=candidate["matched_capability"],
+            distance_km=Decimal(str(candidate["distance_km"])),
+            match_score=Decimal(str(candidate["match_score"])),
             rank=rank,
-            match_reason=candidate['match_reason'],
+            match_reason=candidate["match_reason"],
         )
 
         provider_match.full_clean()
