@@ -552,8 +552,21 @@ void _expectDestination(
   }
 }
 
-Future<void> _tapLogout(WidgetTester tester, _Fixture fixture) async {
+// A Logout tap now opens a confirmation dialog. Start secure logout only
+// after explicitly confirming; no cleanup is performed by the first tap.
+Future<void> _confirmLogout(WidgetTester tester) async {
+  await tester.ensureVisible(_logout);
   await tester.tap(_logout);
+  await tester.pump();
+
+  expect(find.byKey(const Key('logout_confirmation_dialog')), findsOneWidget);
+
+  await tester.tap(find.byKey(const Key('logout_confirm_button')));
+  await tester.pump();
+}
+
+Future<void> _tapLogout(WidgetTester tester, _Fixture fixture) async {
+  await _confirmLogout(tester);
   await fixture.drain();
   await tester.pump();
 }
@@ -713,8 +726,7 @@ void main() {
         final deletion = f.gate();
         f.storage.clearGate = deletion;
 
-        await tester.tap(_logout);
-        await tester.pump();
+        await _confirmLogout(tester);
 
         expect(deletion.entered, isTrue);
         expect(f.session.isAuthenticated, isFalse);

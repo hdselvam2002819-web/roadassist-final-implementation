@@ -153,10 +153,10 @@ class ProviderMatchingSafetyTests(APITestCase):
                     )
 
                     matches = generate_provider_matches(request)
-                    self.assertEqual(
-                        [item.matched_capability_id for item in matches],
-                        [winner.pk],
-                    )
+                    self.assertEqual(matches, [])
+                    request.refresh_from_db()
+                    self.assertEqual(request.urgency_level, "emergency")
+                    self.assertIsNone(request.accepted_provider_id)
                     transaction.set_rollback(True)
 
     def test_unknown_fault_requires_general_declared_scope(self):
@@ -203,6 +203,7 @@ class ProviderMatchingSafetyTests(APITestCase):
             issue_category=report.issue_category,
             fault_area=steering_fault,
             vehicle_type=vehicle.vehicle_type,
+            supported_makes=["toyota"],
             supported_fuel_types=[vehicle.fuel_type],
             assistance_types=["assessment"],
             is_active=True,
@@ -256,7 +257,7 @@ class ProviderMatchingSafetyTests(APITestCase):
             ("service", 409),
             ("vehicle_type", 409),
             ("fault", 409),
-            ("emergency", 409),
+            ("make", 409),
             ("account_active", 409),
             ("account_role", 409),
             ("profile_active", 400),
@@ -271,7 +272,7 @@ class ProviderMatchingSafetyTests(APITestCase):
         for change, expected in cases:
             with self.subTest(change=change):
                 driver, vehicle = fixtures.make_driver_vehicle()
-                report = fixtures.make_report(driver, vehicle, "emergency")
+                report = fixtures.make_report(driver, vehicle)
 
                 with transaction.atomic():
                     provider, capability = fixtures.make_capability(
@@ -302,12 +303,12 @@ class ProviderMatchingSafetyTests(APITestCase):
                         ProviderCapability.objects.filter(pk=capability.pk).update(
                             fault_area=FaultArea.objects.get(
                                 issue_category=report.issue_category,
-                                code="steering_system",
+                                code="starter_circuit",
                             )
                         )
-                    elif change == "emergency":
+                    elif change == "make":
                         ProviderCapability.objects.filter(pk=capability.pk).update(
-                            can_handle_emergency=False
+                            supported_makes=["suzuki"]
                         )
                     elif change == "account_active":
                         fixtures.User.objects.filter(pk=provider.user_id).update(

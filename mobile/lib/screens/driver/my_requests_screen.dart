@@ -3,6 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../services/driver_requests_service.dart';
+import '../../services/api_exception.dart';
+import '../../services/phone_dialer.dart';
+import '../../widgets/request_profile_photo.dart';
 
 /// Driver-only, account-scoped request history. Not mounted for other roles.
 /// The parent captures the authenticated account scope in isSessionCurrent.
@@ -26,10 +29,17 @@ class MyRequestsScreen extends StatefulWidget {
   State<MyRequestsScreen> createState() => _MyRequestsScreenState();
 }
 
-class _MyRequestsScreenState extends State<MyRequestsScreen> {
+class _MyRequestsScreenState extends State<MyRequestsScreen>
+    with WidgetsBindingObserver {
   List<DriverRequestInfo> _requests = const [];
   DriverRequestInfo? _detail;
   int? _selectedId;
+  int _requestTab = 0; // 0=New, 1=Active, 2=Done.
+  Timer? _liveRefreshTimer;
+  bool _liveRefreshInFlight = false;
+  bool _appInForeground = true;
+  static const _refreshEvery = Duration(seconds: 15);
+
   bool _loadingList = false;
   bool _loadingDetail = false;
   bool _performingAction = false;
@@ -37,7 +47,6 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
   String? _listError;
   String? _detailError;
   String? _feedback;
-  int? _feedbackRequestId;
 
   // Completion uses the existing in-page confirmation.
   // Cancellation is armed only after its dialog is confirmed.
@@ -54,6 +63,7 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
       _performingAction ||
       _loadingList ||
       _loadingDetail ||
+      _liveRefreshInFlight ||
       _cancelRequestId != null;
 
   bool _ownsAction(DriverRequestInfo request, String action) {
@@ -70,11 +80,73 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_current) {
-        unawaited(_loadRequests());
-      }
+    WidgetsBinding.instance.addObserver(this);
+    _liveRefreshTimer = Timer.periodic(_refreshEvery, (_) {
+      unawaited(_refreshQuietly());
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_current) return;
+      ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
+      unawaited(_loadRequests());
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appInForeground = state == AppLifecycleState.resumed;
+    if (_appInForeground) unawaited(_refreshQuietly());
+  }
+
+  // Read-only foreground polling. Never repeats POST actions, interrupts
+  // confirmations, or replaces the last good list on a temporary failure.
+  Future<void> _refreshQuietly() async {
+    if (!_current ||
+        !_appInForeground ||
+        !_hasLoaded ||
+        _cardInteractionBusy ||
+        _confirmation != null) {
+      return;
+    }
+    _liveRefreshInFlight = true;
+    try {
+      final requests = await widget.service.listRequests();
+      if (!_current || !_appInForeground || _performingAction) return;
+      final selected = _selectedId;
+      // A pending request moving into Active should not disappear from the
+      // Driver's current New tab just as the garage accepts it.
+      final newlyAccepted =
+          _requestTab == 0 &&
+          _requests.any(
+            (previous) =>
+                driverRequestTabForStatus(previous.status) == 0 &&
+                requests.any(
+                  (updated) =>
+                      updated.id == previous.id &&
+                      driverRequestTabForStatus(updated.status) == 1 &&
+                      updated.provider != null,
+                ),
+          );
+      DriverRequestInfo? detail;
+      if (selected != null && requests.any((r) => r.id == selected)) {
+        detail = await widget.service.requestDetail(selected);
+      }
+      if (!_current || !_appInForeground || _performingAction) return;
+      setState(() {
+        _requests = requests;
+        _hasLoaded = true;
+        _listError = null;
+        if (newlyAccepted) _requestTab = 1;
+        if (detail != null && _selectedId == selected) {
+          _replaceRequest(detail);
+          _detailError = null;
+          _requestTab = driverRequestTabForStatus(detail.status);
+        }
+      });
+    } catch (_) {
+      // Preserve last verified results during transient errors.
+    } finally {
+      _liveRefreshInFlight = false;
+    }
   }
 
   Future<void> _loadRequests() async {
@@ -174,8 +246,16 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
       if (!_current || _selectedId != id) {
         return;
       }
-      setState(() => _replaceRequest(updated));
+      setState(() {
+        _replaceRequest(updated);
+        _requestTab = driverRequestTabForStatus(updated.status);
+      });
     } catch (_) {
+      if (_current && _selectedId == id) {
+        setState(
+          () => _detailError = 'Could not refresh this request. Check your connection and try again.',
+        );
+      }
     } finally {
       if (_current) {
         setState(() => _loadingDetail = false);
@@ -292,7 +372,6 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
       _performingAction = true;
       _confirmation = null;
       _feedback = null;
-      _feedbackRequestId = request.id;
     });
 
     widget.onActionBusyChanged(true);
@@ -306,7 +385,13 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
 
       final updated = action == 'cancel'
           ? await widget.service.cancel(request.id)
-          : await widget.service.confirmCompletion(request.id);
+          : await widget.service.confirmCompletion(
+              request.id,
+              reviewedServiceCharge: request.finalServiceCharge,
+              reviewedServiceChargeRevision: request.hasRecordedCharge
+                  ? request.serviceChargeRevision
+                  : null,
+            );
 
       // Guard 1: successful POST publication.
       if (!_ownsAction(request, action)) {
@@ -315,12 +400,13 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
 
       setState(() {
         _replaceRequest(updated);
+        _requestTab = driverRequestTabForStatus(updated.status);
         _feedback = action == 'cancel'
             ? 'The server confirmed this request was cancelled.'
             : 'The server confirmed completion. Payment will be handled '
                   'in a later phase.';
       });
-    } catch (_) {
+    } catch (error) {
       // Guard 2: permission to start reconciliation.
       if (!_ownsAction(request, action)) {
         return;
@@ -336,6 +422,7 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
 
         setState(() {
           _replaceRequest(latest);
+          _requestTab = driverRequestTabForStatus(latest.status);
 
           if (latest.status == expectedStatus) {
             _feedback =
@@ -344,6 +431,19 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
             _feedback =
                 'This request can no longer be cancelled because its server '
                 'status has changed. Review the updated status.';
+          } else if (action == 'complete' &&
+              error is ApiException &&
+              error.statusCode == 409 &&
+              latest.canConfirmCompletion &&
+              latest.hasRecordedCharge &&
+              latest.serviceChargeRevision != request.serviceChargeRevision) {
+            // A confirmed HTTP 409 plus an authoritative GET with a DIFFERENT
+            // revision means this is a new review intent, not an automatic
+            // replay of the original completion POST.
+            _attemptedActions.remove(key);
+            _feedback =
+                'The garage updated the charge. Review the latest amount and '
+                'work summary before choosing Confirm again.';
           } else {
             _feedback =
                 'The action could not be confirmed. Do not send it again. '
@@ -424,11 +524,104 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
     ),
   );
 
+  // Django keeps `completed` for confirmed service work, independently of
+  // the payment workflow. Do not misrepresent unpaid work as a paid request.
+  String _visibleRequestStatus(DriverRequestInfo request) =>
+      request.isCompletedAwaitingPayment
+      ? 'Payment pending'
+      : driverRequestFriendlyStatus(request.status, request.statusLabel);
+
   Widget _status(DriverRequestInfo request) => Chip(
     key: Key('driver_request_status_${request.id}'),
-    label: Text(request.statusLabel),
+    label: Text(_visibleRequestStatus(request), softWrap: true),
     visualDensity: VisualDensity.compact,
   );
+
+  // Never expose a garage number while an offer is pending or a request is
+  // cancelled. The authenticated server must supply the accepted provider.
+  bool _mayDisplayAcceptedProvider(DriverRequestInfo request) =>
+      request.provider != null &&
+      request.status != 'requested' &&
+      request.status != 'matched' &&
+      request.status != 'cancelled';
+
+  Future<void> _openProviderDialer(DriverRequestInfo request) async {
+    if (!_current || !_mayDisplayAcceptedProvider(request)) return;
+    final phone = request.provider!.phone;
+    if (normalizeDialablePhoneNumber(phone) == null) return;
+
+    final opened = await openPhoneDialer(phone);
+    if (!_current || opened) return;
+    setState(
+      () => _feedback =
+          'Could not open the Phone app. Check that a dialer is installed.',
+    );
+  }
+
+  Widget _acceptedProviderContact(DriverRequestInfo request) {
+    final provider = request.provider!;
+    final phone = provider.phone.trim();
+    final canDial = normalizeDialablePhoneNumber(phone) != null;
+    return Padding(
+      padding: const EdgeInsets.only(top: 14, bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Your garage', style: Theme.of(context).textTheme.labelLarge),
+          const SizedBox(height: 8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              RequestProfilePhoto(
+                imageUrl: provider.profileImageUrl,
+                displayName: provider.name,
+                semanticLabel: 'Accepted garage operator photo',
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      provider.name,
+                      key: Key('driver_request_provider_name_${request.id}'),
+                      style: Theme.of(context).textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 2),
+                    if (canDial)
+                      Tooltip(
+                        message: 'Open Phone app for $phone',
+                        child: TextButton.icon(
+                          key: Key(
+                            'driver_request_call_provider_${request.id}',
+                          ),
+                          onPressed: _cardInteractionBusy
+                              ? null
+                              : () => unawaited(_openProviderDialer(request)),
+                          style: TextButton.styleFrom(
+                            alignment: Alignment.centerLeft,
+                            minimumSize: const Size(0, 48),
+                            padding: const EdgeInsets.symmetric(vertical: 6),
+                          ),
+                          icon: const Icon(Icons.call_outlined, size: 19),
+                          label: Text(phone, softWrap: true),
+                        ),
+                      )
+                    else
+                      Text(
+                        'Phone number unavailable',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _requestActions(DriverRequestInfo request) {
     final attempted = _attemptedActions.contains('${request.id}:cancel');
@@ -517,51 +710,20 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final heading = Text(
-                  request.assistanceType == null
-                      ? 'Assistance type not recorded'
-                      : request.assistanceLabel,
-                  key: Key('driver_request_heading_${request.id}'),
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                );
-
-                final useRow =
-                    constraints.maxWidth >= 320 &&
-                    MediaQuery.textScalerOf(context).scale(14) <= 18;
-
-                if (!useRow) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      heading,
-                      const SizedBox(height: 4),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: _status(request),
-                      ),
-                    ],
-                  );
-                }
-
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(flex: 3, child: heading),
-                    const SizedBox(width: 12),
-                    Flexible(
-                      flex: 2,
-                      child: Align(
-                        alignment: Alignment.topRight,
-                        child: _status(request),
-                      ),
-                    ),
-                  ],
-                );
-              },
+            // Give long status text a full line on narrow phone screens.
+            Text(
+              request.assistanceType == null
+                  ? 'Assistance type not recorded'
+                  : request.assistanceLabel,
+              key: Key('driver_request_heading_${request.id}'),
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: _status(request),
             ),
             const SizedBox(height: 12),
             Row(
@@ -605,24 +767,65 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            if (_mayDisplayAcceptedProvider(request))
+              _acceptedProviderContact(request)
+            else
+              const SizedBox(height: 12),
             _requestActions(request),
-            if (_feedbackRequestId == request.id && _feedback != null) ...[
-              const SizedBox(height: 8),
-              Semantics(
-                liveRegion: true,
-                child: Text(
-                  _feedback!,
-                  key: const Key('driver_request_action_feedback'),
-                ),
-              ),
-            ],
             if (_performingAction && _cancelRequestId == request.id)
               const Padding(
                 padding: EdgeInsets.only(top: 8),
                 child: Center(child: CircularProgressIndicator()),
               ),
             if (_selectedId == request.id) _detailPanel(request.id),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // Keep the backend's audit note intact. Only its presentation is split
+  // into the correction summary and a readable indented Reason sub-point.
+  Widget _statusHistoryEntry(DriverRequestEvent entry) {
+    final note = driverRequestHistoryNote(entry.status, entry.note);
+    final correction = note.startsWith('Final service charge corrected:');
+    final separator = correction ? note.indexOf(' Reason: ') : -1;
+    final hasReason =
+        separator >= 0 &&
+        note.substring(separator + ' Reason: '.length).trim().isNotEmpty;
+    final description = hasReason ? note.substring(0, separator) : note;
+    final reason = hasReason
+        ? note.substring(separator + ' Reason: '.length).trim()
+        : null;
+    final historyLabel = entry.status == 'completed'
+        ? 'Service confirmed'
+        : driverRequestHistoryLabel(entry.status, entry.label);
+
+    return SizedBox(
+      width: double.infinity,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '$historyLabel · ${_date(entry.timestamp)}',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+              textAlign: TextAlign.start,
+            ),
+            if (description.isNotEmpty)
+              Text(description, textAlign: TextAlign.start),
+            if (reason != null)
+              Padding(
+                padding: const EdgeInsets.only(left: 12, top: 6),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('• '),
+                    Expanded(child: Text('Reason: $reason')),
+                  ],
+                ),
+              ),
           ],
         ),
       ),
@@ -641,70 +844,97 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
           Text(_detailError!, key: const Key('driver_request_detail_error')),
           const SizedBox(height: 8),
         ],
-        OutlinedButton.icon(
-          key: const Key('driver_request_refresh_detail'),
-          onPressed: _cardInteractionBusy ? null : _refreshDetail,
-          icon: const Icon(Icons.refresh),
-          label: const Text('Refresh status'),
-        ),
+        if (_detailError != null ||
+            (_feedback != null &&
+                (_feedback!.contains('could not be confirmed') ||
+                    _feedback!.contains('outcome is uncertain'))))
+          OutlinedButton.icon(
+            key: const Key('driver_request_refresh_detail'),
+            onPressed: _cardInteractionBusy ? null : _refreshDetail,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Check status now'),
+          ),
         if (detail != null && detail.id == requestId) ...[
           const SizedBox(height: 12),
           _line('Issue', '${detail.categoryName}\n${detail.issueDescription}'),
           _line('Assistance', detail.assistanceLabel),
           _line('Urgency', detail.urgency),
           _line('Breakdown location', detail.breakdownLocationLabel),
-          _line('Additional landmark (driver-entered)', detail.address),
-          _line('Additional driver notes', detail.driverNotes),
-          _line('Current status', detail.statusLabel),
-          if (detail.provider == null)
+          _line('Landmark', detail.address),
+          _line('Notes', detail.driverNotes),
+          _line('Current status', _visibleRequestStatus(detail)),
+          // Identity and tap-to-call contact are already visible above the
+          // View details button. Show additional garage information here only.
+          if (!_mayDisplayAcceptedProvider(detail))
             const Text(
               'No provider has accepted this request yet.',
               key: Key('driver_request_no_provider'),
             )
           else ...[
             const SizedBox(height: 8),
-            Text(
-              'Accepted provider',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            _line('Name', detail.provider!.name),
             _line(
               'Type / area',
               '${detail.provider!.type} · ${detail.provider!.area}',
             ),
-            _line('Contact number', detail.provider!.phone),
+            if (detail.provider!.address.isNotEmpty)
+              _line('Business address', detail.provider!.address),
+          ],
+          if (detail.status == 'awaiting_driver_confirmation' ||
+              detail.status == 'completed') ...[
+            const SizedBox(height: 12),
+            Text(
+              'Service charge and work summary',
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              detail.formattedServiceCharge,
+              key: Key('driver_request_charge_${detail.id}'),
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            if (detail.hasRecordedCharge) ...[
+              const SizedBox(height: 6),
+              _line('Work performed', detail.workSummary),
+              const SizedBox(height: 8),
+              Text(
+                'If the amount is incorrect, contact the garage and ask '
+                'for a correction before confirming the completed work.',
+                // Preserve the existing widget key for regression coverage.
+                // The server-side charge revision is still sent unchanged.
+                key: Key('driver_request_charge_revision_${detail.id}'),
+              ),
+            ] else
+              const Text(
+                'This historical job has no recorded charge. '
+                'Confirm only if the service was completed.',
+              ),
           ],
           if (detail.isCompletedAwaitingPayment) ...[
             const SizedBox(height: 8),
             const Text(
-              'Service completion is recorded. Payment integration is not '
-              'available yet; a completed unpaid request may block a new one.',
+              'The service work has been confirmed, but payment is still '
+              'pending. Online payment will be available in a later phase. '
+              'You cannot start another assistance request until payment is resolved.',
               key: Key('driver_request_payment_pending'),
             ),
           ],
           const SizedBox(height: 12),
-          Text(
-            'Status history',
-            style: Theme.of(context).textTheme.titleMedium,
+          ExpansionTile(
+            key: Key('driver_request_history_${detail.id}'),
+            title: Text('Status history (${detail.history.length})'),
+            tilePadding: EdgeInsets.zero,
+            expandedAlignment: Alignment.centerLeft,
+            children: [
+              if (detail.history.isEmpty)
+                const SizedBox(
+                  width: double.infinity,
+                  child: Text('No status changes have been recorded yet.'),
+                )
+              else
+                for (final entry in detail.history) _statusHistoryEntry(entry),
+            ],
           ),
-          const SizedBox(height: 8),
-          if (detail.history.isEmpty)
-            const Text('No status changes have been recorded yet.')
-          else
-            for (final entry in detail.history)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${entry.label} · ${_date(entry.timestamp)}',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    if (entry.note.isNotEmpty) Text(entry.note),
-                  ],
-                ),
-              ),
           if (!_cardInteractionBusy &&
               _detailError == null &&
               _selectedId == detail.id &&
@@ -720,7 +950,11 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
           if (_confirmation == 'complete') ...[
             const SizedBox(height: 8),
             Text(
-              'Has the provider finished the work? Confirm only after the work is complete.',
+              detail.hasRecordedCharge
+                  ? 'Confirm that the garage completed the work and that '
+                        'you reviewed ${detail.formattedServiceCharge}. '
+                        'This does not make a payment.'
+                  : 'Has the provider finished the work? Confirm only after the work is complete.',
               key: const Key('driver_request_action_confirmation'),
             ),
             const SizedBox(height: 8),
@@ -755,6 +989,8 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
 
   @override
   void dispose() {
+    _liveRefreshTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     final route = _cancelDialog;
     _cancelDialog = null;
 
@@ -788,12 +1024,17 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
             'View your assistance requests and check their latest status.',
           ),
           const SizedBox(height: 12),
-          OutlinedButton.icon(
-            key: const Key('driver_requests_refresh'),
-            onPressed: _cardInteractionBusy ? null : _refreshAll,
-            icon: const Icon(Icons.refresh),
-            label: const Text('Refresh requests'),
+          const Text(
+            'Request status updates automatically while this screen is open.',
           ),
+          const SizedBox(height: 8),
+          if (_listError != null)
+            OutlinedButton.icon(
+              key: const Key('driver_requests_refresh'),
+              onPressed: _cardInteractionBusy ? null : _refreshAll,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Try again'),
+            ),
           if (_loadingList)
             const Padding(
               padding: EdgeInsets.all(16),
@@ -802,6 +1043,21 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
           if (_listError != null) ...[
             const SizedBox(height: 8),
             Text(_listError!, key: const Key('driver_requests_error')),
+          ],
+          if (_feedback != null) ...[
+            const SizedBox(height: 12),
+            Semantics(
+              liveRegion: true,
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Text(
+                    _feedback!,
+                    key: const Key('driver_request_action_feedback'),
+                  ),
+                ),
+              ),
+            ),
           ],
           if (_hasLoaded && _requests.isEmpty && !_loadingList) ...[
             const SizedBox(height: 16),
@@ -817,9 +1073,62 @@ class _MyRequestsScreenState extends State<MyRequestsScreen> {
               child: const Text('Report a breakdown'),
             ),
           ],
-          if (_requests.isNotEmpty) ...[
+          if (_hasLoaded && _requests.isNotEmpty) ...[
             const SizedBox(height: 12),
-            for (final request in _requests) _requestCard(request),
+            IgnorePointer(
+              ignoring: _cardInteractionBusy,
+              child: DefaultTabController(
+                key: ValueKey('driver_requests_tab_$_requestTab'),
+                length: 3,
+                initialIndex: _requestTab,
+                child: TabBar(
+                  key: const Key('driver_requests_tab_bar'),
+                  isScrollable: false,
+                  onTap: (index) {
+                    if (_cardInteractionBusy || index == _requestTab) return;
+                    setState(() {
+                      _requestTab = index;
+                      _selectedId = null;
+                      _detail = null;
+                      _detailError = null;
+                      _confirmation = null;
+                      _feedback = null;
+                    });
+                  },
+                  tabs: [
+                    Tab(
+                      text:
+                          'New (${_requests.where((r) => driverRequestTabForStatus(r.status) == 0).length})',
+                    ),
+                    Tab(
+                      text:
+                          'Active (${_requests.where((r) => driverRequestTabForStatus(r.status) == 1).length})',
+                    ),
+                    Tab(
+                      text:
+                          'Done (${_requests.where((r) => driverRequestTabForStatus(r.status) == 2).length})',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (!_requests.any(
+              (r) => driverRequestTabForStatus(r.status) == _requestTab,
+            ))
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(switch (_requestTab) {
+                    0 => 'No requests waiting for a garage.',
+                    1 => 'No active assistance requests.',
+                    _ => 'No completed or cancelled requests yet.',
+                  }),
+                ),
+              ),
+            for (final request in _requests)
+              if (driverRequestTabForStatus(request.status) == _requestTab)
+                _requestCard(request),
           ],
         ],
       ),

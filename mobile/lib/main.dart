@@ -11,6 +11,7 @@ import 'screens/driver/my_vehicles_screen.dart';
 import 'screens/driver/my_requests_screen.dart';
 import 'screens/provider/provider_home_screen.dart';
 import 'screens/shared/profile_screen.dart';
+import 'screens/shared/logout_confirmation_dialog.dart';
 import 'screens/shared/startup_screen.dart';
 import 'screens/driver/diagnostic_questionnaire_screen.dart';
 import 'services/diagnostic_service.dart';
@@ -21,6 +22,7 @@ import 'services/assistance_service.dart';
 import 'services/auth_service.dart';
 import 'services/profile_image_picker.dart';
 import 'services/profile_service.dart';
+import 'services/provider_workflow_service.dart';
 import 'services/session_token_coordinator.dart';
 import 'services/token_storage_service.dart';
 import 'services/vehicle_service.dart';
@@ -38,6 +40,7 @@ void main() {
   final assistanceService = AssistanceService(apiClient);
   final driverLocationService = DriverLocationService();
   final driverRequestsService = DriverRequestsService(apiClient);
+  final providerWorkflowService = ProviderWorkflowService(apiClient);
 
   final sessionController = SessionController(
     authService,
@@ -61,6 +64,7 @@ void main() {
         Provider<AssistanceService>.value(value: assistanceService),
         Provider<DriverLocationService>.value(value: driverLocationService),
         Provider<DriverRequestsService>.value(value: driverRequestsService),
+        Provider<ProviderWorkflowService>.value(value: providerWorkflowService),
         ChangeNotifierProvider<SessionController>(
           create: (_) => sessionController,
         ),
@@ -113,6 +117,9 @@ class RoadAssistApp extends StatelessWidget {
 class SessionGate extends StatelessWidget {
   const SessionGate({super.key});
 
+  // Prevent rapid taps from stacking confirmation dialogs for one session.
+  static final Set<SessionController> _confirmingLogoutSessions = {};
+
   bool _isRecoveryStatus(SessionStatus status) {
     return status == SessionStatus.temporaryFailure ||
         status == SessionStatus.storageFailure ||
@@ -138,6 +145,33 @@ class SessionGate extends StatelessWidget {
     } catch (_) {
       // Keep the controller's sanitized outcome visible.
       // Never display or log raw exceptions or credentials.
+    }
+  }
+
+  Future<void> _confirmAndHandleLogout(
+    BuildContext context,
+    SessionController session, {
+    required Object expectedUser,
+  }) async {
+    // The confirmation is presentation only; actual logout and its existing
+    // secure-cleanup rules remain owned by _handleLogout and SessionController.
+    if (!session.isAuthenticated ||
+        !identical(session.currentUser, expectedUser) ||
+        session.isLoading ||
+        session.isLoggingOut) {
+      return;
+    }
+
+    if (!_confirmingLogoutSessions.add(session)) return;
+    try {
+      final confirmed = await showLogoutConfirmationDialog(context);
+      if (!context.mounted || !confirmed) return;
+
+      // Re-check account identity after the async dialog. A different account
+      // must never be logged out by an old confirmation.
+      await _handleLogout(session, expectedUser: expectedUser);
+    } finally {
+      _confirmingLogoutSessions.remove(session);
     }
   }
 
@@ -217,24 +251,45 @@ class SessionGate extends StatelessWidget {
   ) {
     final user = session.currentUser!;
 
+    final profileScope = session.captureProfileAccountScope();
+
     final homeContent = switch (user.role) {
       'driver' => DriverHomeScreen(username: user.username),
-      'provider' => ProviderHomeScreen(username: user.username),
+      'provider' => ProviderHomeScreen(
+        username: user.username,
+        service: context.read<ProviderWorkflowService?>(),
+        isSessionCurrent: () =>
+            profileScope != null &&
+            session.isProfileAccountScopeCurrent(profileScope) &&
+            session.currentUser?.role == 'provider' &&
+            !session.isLoggingOut,
+      ),
       'admin' => AdminInfoScreen(username: user.username),
       _ => _buildUnsupportedAccountContent(context),
     };
 
-    final profileScope = session.captureProfileAccountScope();
-
-    // Drivers use a fixed bottom navigation bar.
-    // Keep the existing shell for providers and administrators.
+    // Drivers and Providers use their own fixed bottom navigation bars.
+    // Administrators keep the existing general account shell.
     if (user.role == 'driver' && profileScope != null) {
       return _DriverNavigationShell(
         key: ObjectKey(profileScope),
         scope: profileScope,
         homeContent: homeContent,
         logoutEnabled: !session.isLoading && !session.isLoggingOut,
-        onLogout: () => unawaited(_handleLogout(session, expectedUser: user)),
+        onLogout: () => unawaited(
+          _confirmAndHandleLogout(context, session, expectedUser: user),
+        ),
+      );
+    }
+
+    if (user.role == 'provider' && profileScope != null) {
+      return _ProviderNavigationShell(
+        key: ObjectKey(profileScope),
+        scope: profileScope,
+        logoutEnabled: !session.isLoading && !session.isLoggingOut,
+        onLogout: () => unawaited(
+          _confirmAndHandleLogout(context, session, expectedUser: user),
+        ),
       );
     }
 
@@ -257,7 +312,13 @@ class SessionGate extends StatelessWidget {
               key: const Key('authenticated_logout_button'),
               onPressed: session.isLoading || session.isLoggingOut
                   ? null
-                  : () => unawaited(_handleLogout(session, expectedUser: user)),
+                  : () => unawaited(
+                      _confirmAndHandleLogout(
+                        context,
+                        session,
+                        expectedUser: user,
+                      ),
+                    ),
               style: TextButton.styleFrom(
                 minimumSize: const Size(48, 48),
                 foregroundColor: Theme.of(context).colorScheme.onSurface,
@@ -636,6 +697,216 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
             icon: Icon(Icons.receipt_long_outlined),
             selectedIcon: Icon(Icons.receipt_long),
             label: 'My Requests',
+          ),
+          NavigationDestination(
+            key: Key('account_profile_button'),
+            icon: Icon(Icons.person_outline),
+            selectedIcon: Icon(Icons.person),
+            label: 'Profile',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// Provider uses one four-tab NavigationBar: Home, Jobs, Garage, Profile.
+// The garage controller stays mounted under Offstage for draft and action safety.
+// SessionGate still owns the only Scaffold and the secure logout action.
+enum _ProviderDestination { home, jobs, garage, profile }
+
+class _ProviderNavigationShell extends StatefulWidget {
+  const _ProviderNavigationShell({
+    required this.scope,
+    required this.logoutEnabled,
+    required this.onLogout,
+    super.key,
+  });
+
+  final ProfileAccountScope scope;
+  final bool logoutEnabled;
+  final VoidCallback onLogout;
+
+  @override
+  State<_ProviderNavigationShell> createState() =>
+      _ProviderNavigationShellState();
+}
+
+class _ProviderNavigationShellState extends State<_ProviderNavigationShell> {
+  final ScrollController _scrollController = ScrollController();
+  _ProviderDestination _destination = _ProviderDestination.home;
+  _ProviderDestination _lastWorkTab = _ProviderDestination.home;
+
+  void _selectDestination(_ProviderDestination destination) {
+    if (!mounted || _destination == destination) return;
+
+    final session = context.read<SessionController>();
+    if (!session.isProfileAccountScopeCurrent(widget.scope) ||
+        session.currentUser?.role != 'provider' ||
+        session.isLoggingOut) {
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _destination = destination;
+      if (destination != _ProviderDestination.profile) {
+        _lastWorkTab = destination;
+      }
+    });
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scrollController.hasClients) {
+        _scrollController.jumpTo(0);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final session = context.watch<SessionController>();
+    if (!session.isProfileAccountScopeCurrent(widget.scope) ||
+        session.currentUser?.role != 'provider') {
+      return const SizedBox.shrink();
+    }
+
+    final onProfile = _destination == _ProviderDestination.profile;
+    final providerTab = switch (onProfile ? _lastWorkTab : _destination) {
+      _ProviderDestination.home => 0,
+      _ProviderDestination.jobs => 1,
+      _ProviderDestination.garage => 2,
+      _ProviderDestination.profile => 0,
+    };
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('RoadAssist'),
+        automaticallyImplyLeading: false,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: TextButton.icon(
+              key: const Key('authenticated_logout_button'),
+              onPressed: widget.logoutEnabled ? widget.onLogout : null,
+              style: TextButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                foregroundColor: Theme.of(context).colorScheme.onSurface,
+                textStyle: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              icon: const Icon(Icons.logout),
+              label: const Text('Logout'),
+            ),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            controller: _scrollController,
+            padding: const EdgeInsets.all(24),
+            child: Center(
+              child: KeyedSubtree(
+                key: ValueKey<String>(
+                  'authenticated:${session.currentUser!.id}:provider',
+                ),
+                child: ConstrainedBox(
+                  key: const Key('account_home_profile_content'),
+                  constraints: const BoxConstraints(maxWidth: 560),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Offstage(
+                        offstage: onProfile,
+                        child: ExcludeFocus(
+                          excluding: onProfile,
+                          child: TickerMode(
+                            enabled: !onProfile,
+                            child: ProviderHomeScreen(
+                              username: session.currentUser!.username,
+                              service: context.read<ProviderWorkflowService?>(),
+                              selectedTab: providerTab,
+                              onSelectTab: (index) {
+                                switch (index) {
+                                  case 0:
+                                    _selectDestination(
+                                      _ProviderDestination.home,
+                                    );
+                                  case 1:
+                                    _selectDestination(
+                                      _ProviderDestination.jobs,
+                                    );
+                                  case 2:
+                                    _selectDestination(
+                                      _ProviderDestination.garage,
+                                    );
+                                }
+                              },
+                              isSessionCurrent: () =>
+                                  session.isProfileAccountScopeCurrent(
+                                    widget.scope,
+                                  ) &&
+                                  session.currentUser?.role == 'provider' &&
+                                  !session.isLoggingOut,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (onProfile)
+                        ProfileScreen(
+                          key: const Key('account_profile_destination'),
+                          scope: widget.scope,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+      bottomNavigationBar: NavigationBar(
+        key: const Key('account_home_profile_navigation'),
+        selectedIndex: _destination.index,
+        onDestinationSelected: (index) {
+          switch (index) {
+            case 0:
+              _selectDestination(_ProviderDestination.home);
+            case 1:
+              _selectDestination(_ProviderDestination.jobs);
+            case 2:
+              _selectDestination(_ProviderDestination.garage);
+            case 3:
+              _selectDestination(_ProviderDestination.profile);
+          }
+        },
+        destinations: const [
+          NavigationDestination(
+            key: Key('account_home_button'),
+            icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home),
+            label: 'Home',
+          ),
+          NavigationDestination(
+            key: Key('provider_jobs_button'),
+            icon: Icon(Icons.assignment_outlined),
+            selectedIcon: Icon(Icons.assignment),
+            label: 'Jobs',
+          ),
+          NavigationDestination(
+            key: Key('provider_garage_button'),
+            icon: Icon(Icons.storefront_outlined),
+            selectedIcon: Icon(Icons.storefront),
+            label: 'Garage',
           ),
           NavigationDestination(
             key: Key('account_profile_button'),

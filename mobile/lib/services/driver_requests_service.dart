@@ -2,6 +2,36 @@ import '../config/api_config.dart';
 import 'api_client.dart';
 import 'api_exception.dart';
 
+/// Presentation-only grouping. The authoritative Django status is unchanged.
+int driverRequestTabForStatus(String status) => switch (status) {
+  'requested' || 'matched' => 0,
+  'completed' || 'cancelled' => 2,
+  // Includes accepted, on_the_way, arrived, in_progress, and
+  // awaiting_driver_confirmation. Unknown future statuses remain visible.
+  _ => 1,
+};
+
+String driverRequestFriendlyStatus(String status, String serverLabel) =>
+    switch (status) {
+      'matched' => 'Pending response',
+      'awaiting_driver_confirmation' => 'Confirm completed work',
+      'on_the_way' => 'Mechanic on the way',
+      'arrived' => 'Mechanic arrived',
+      'in_progress' => 'Work in progress',
+      _ => serverLabel,
+    };
+
+String driverRequestHistoryLabel(String status, String serverLabel) =>
+    status == 'matched'
+    ? 'Offers created'
+    : driverRequestFriendlyStatus(status, serverLabel);
+
+String driverRequestHistoryNote(String status, String note) =>
+    status == 'matched' &&
+        note.trim() == 'Suitable Provider matches were generated.'
+    ? 'Suitable garages can now review your request.'
+    : note;
+
 /// A provider is visible to a driver only after Django has accepted one.
 class DriverRequestProvider {
   const DriverRequestProvider({
@@ -9,12 +39,20 @@ class DriverRequestProvider {
     required this.phone,
     required this.area,
     required this.type,
+    this.address = '',
+    this.latitude,
+    this.longitude,
+    this.profileImageUrl,
   });
 
   final String name;
   final String phone;
   final String area;
   final String type;
+  final String address;
+  final double? latitude;
+  final double? longitude;
+  final String? profileImageUrl;
 }
 
 class DriverRequestEvent {
@@ -54,6 +92,10 @@ class DriverRequestInfo {
     required this.paymentEligible,
     required this.history,
     this.breakdownPlaceLabel,
+    this.finalServiceCharge,
+    this.serviceChargeCurrency,
+    this.serviceChargeRevision = 0,
+    this.workSummary = '',
   });
 
   final int id;
@@ -75,6 +117,19 @@ class DriverRequestInfo {
   final DriverRequestProvider? provider;
   final bool paymentEligible;
   final List<DriverRequestEvent> history;
+
+  /// Server-recorded decimal string; never calculate the payable amount
+  /// using a floating-point value in the mobile app.
+  final String? finalServiceCharge;
+  final String? serviceChargeCurrency;
+  final int serviceChargeRevision;
+  final String workSummary;
+
+  bool get hasRecordedCharge => finalServiceCharge != null;
+
+  String get formattedServiceCharge => finalServiceCharge == null
+      ? 'Not recorded'
+      : '${serviceChargeCurrency ?? 'LKR'} $finalServiceCharge';
 
   String get breakdownLocationLabel {
     final label = breakdownPlaceLabel?.trim();
@@ -159,9 +214,32 @@ class DriverRequestsService {
     );
   }
 
-  Future<DriverRequestInfo> confirmCompletion(int id) async {
+  /// Confirms ONLY the exact charge and revision visible to the Driver.
+  /// For historical requests without a recorded charge, omit both fields.
+  /// This POST is never automatically retried.
+  Future<DriverRequestInfo> confirmCompletion(
+    int id, {
+    String? reviewedServiceCharge,
+    int? reviewedServiceChargeRevision,
+  }) async {
+    if ((reviewedServiceCharge == null) !=
+        (reviewedServiceChargeRevision == null)) {
+      throw const ApiException('Review the latest service charge first.');
+    }
+    final payload = <String, dynamic>{};
+    if (reviewedServiceCharge != null) {
+      if (!_validCharge(reviewedServiceCharge) ||
+          reviewedServiceChargeRevision == null ||
+          reviewedServiceChargeRevision < 1) {
+        throw const ApiException('The reviewed charge is invalid. Refresh.');
+      }
+      payload['reviewed_service_charge'] = reviewedServiceCharge;
+      payload['reviewed_service_charge_revision'] =
+          reviewedServiceChargeRevision;
+    }
     final response = await _api.post(
       ApiConfig.serviceRequestConfirmCompletionEndpoint(id),
+      data: payload.isEmpty ? null : payload,
     );
     return _confirmedAction(
       response.statusCode,
@@ -208,6 +286,55 @@ class DriverRequestsService {
     final historyData = row?['status_history'];
     final assistanceType = row?['assistance_type'];
     final eligible = row?['payment_eligible'];
+
+    final chargeValue = row?['final_service_charge'];
+    final rawRevision = row?['service_charge_revision'];
+    final rawCurrency = row?['service_charge_currency'];
+    final rawSummary = row?['work_summary'];
+    // Previous fixtures and old historical responses may omit these fields.
+    // A populated amount, however, requires the full financial snapshot.
+    final String? charge;
+    final int revision;
+    final String? currency;
+    final String summary;
+    if (chargeValue == null) {
+      charge = null;
+      revision = rawRevision == null
+          ? 0
+          : rawRevision is int
+          ? rawRevision
+          : -1;
+      currency = rawCurrency == null
+          ? null
+          : rawCurrency is String
+          ? rawCurrency
+          : '';
+      summary = rawSummary == null
+          ? ''
+          : rawSummary is String
+          ? rawSummary
+          : '';
+      if (revision != 0 || currency != null || summary.isNotEmpty) {
+        throw const ApiException('The service charge could not be verified.');
+      }
+    } else {
+      if (chargeValue is! String ||
+          !_validCharge(chargeValue) ||
+          rawRevision is! int ||
+          rawRevision < 1 ||
+          rawCurrency != 'LKR' ||
+          rawSummary is! String ||
+          rawSummary.trim().isEmpty ||
+          rawSummary.length > 2000 ||
+          (status != 'awaiting_driver_confirmation' && status != 'completed')) {
+        throw const ApiException('The service charge could not be verified.');
+      }
+      charge = chargeValue;
+      revision = rawRevision;
+      currency = 'LKR';
+      summary = rawSummary;
+    }
+
     if (id == null ||
         vehicleId == null ||
         reportId == null ||
@@ -259,6 +386,14 @@ class DriverRequestsService {
         phone: _nonempty(data?['contact_number']) ?? '',
         area: _nonempty(data?['city_or_area']) ?? '',
         type: _nonempty(data?['provider_type_display']) ?? 'Service provider',
+        address: _nonempty(data?['address']) ?? '',
+        latitude: data?['latitude'] == null
+            ? null
+            : _coordinate(data?['latitude'], -90, 90),
+        longitude: data?['longitude'] == null
+            ? null
+            : _coordinate(data?['longitude'], -180, 180),
+        profileImageUrl: _photoUrl(data?['profile_image']),
       );
     }
 
@@ -293,8 +428,23 @@ class DriverRequestsService {
       requestedAt: _date(row?['requested_at']),
       provider: provider,
       paymentEligible: eligible,
+      finalServiceCharge: charge,
+      serviceChargeCurrency: currency,
+      serviceChargeRevision: revision,
+      workSummary: summary,
       history: List<DriverRequestEvent>.unmodifiable(events),
     );
+  }
+
+  static bool _validCharge(String text) {
+    // DRF DecimalField(max_digits=10, decimal_places=2) emits a decimal
+    // string with exactly two fractional digits by default.
+    if (!RegExp(r'^\d{1,8}\.\d{2}$').hasMatch(text)) return false;
+    final amount = double.tryParse(text);
+    return amount != null &&
+        amount.isFinite &&
+        amount >= 0 &&
+        amount <= 99999999.99;
   }
 
   static String? _readPlaceLabel(Object? value) {
@@ -342,6 +492,14 @@ class DriverRequestsService {
       return null;
     }
     return number;
+  }
+
+  static String? _photoUrl(Object? value) {
+    if (value == null || value == '') return null;
+    if (value is! String || value.length > 2048) {
+      throw const ApiException('The provider photo reference was invalid.');
+    }
+    return value;
   }
 
   static DateTime? _date(Object? value) =>

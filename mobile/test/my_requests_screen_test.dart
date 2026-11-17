@@ -17,6 +17,10 @@ DriverRequestInfo _request({
   String? breakdownPlaceLabel,
   DateTime? requestedAt,
   bool missingTimestamp = false,
+  String? finalServiceCharge,
+  int serviceChargeRevision = 0,
+  String workSummary = '',
+  List<DriverRequestEvent>? history,
 }) => DriverRequestInfo(
   id: id,
   vehicleId: 17,
@@ -45,14 +49,20 @@ DriverRequestInfo _request({
         )
       : null,
   paymentEligible: status == 'completed',
-  history: [
-    DriverRequestEvent(
-      status: 'requested',
-      label: 'Requested',
-      note: 'Driver requested roadside assistance.',
-      timestamp: DateTime.utc(2026, 11, 11),
-    ),
-  ],
+  finalServiceCharge: finalServiceCharge,
+  serviceChargeCurrency: finalServiceCharge == null ? null : 'LKR',
+  serviceChargeRevision: serviceChargeRevision,
+  workSummary: workSummary,
+  history:
+      history ??
+      [
+        DriverRequestEvent(
+          status: 'requested',
+          label: 'Requested',
+          note: 'Driver requested roadside assistance.',
+          timestamp: DateTime.utc(2026, 11, 11),
+        ),
+      ],
 );
 
 class _Service extends DriverRequestsService {
@@ -120,7 +130,11 @@ class _Service extends DriverRequestsService {
   }
 
   @override
-  Future<DriverRequestInfo> confirmCompletion(int id) async {
+  Future<DriverRequestInfo> confirmCompletion(
+    int id, {
+    String? reviewedServiceCharge,
+    int? reviewedServiceChargeRevision,
+  }) async {
     completionCalls++;
     completionIds.add(id);
     final updated = _request(id: id, status: 'completed', accepted: true);
@@ -173,6 +187,21 @@ Future<void> _tap(WidgetTester tester, String key) async {
   await tester.pumpAndSettle();
 }
 
+// Select the actual UI tab, rather than relying on the legacy all-cards
+// layout. A tab click is UI-only and must never dispatch a mutation.
+Future<void> _tab(WidgetTester tester, String name) async {
+  final tab = find.descendant(
+    of: find.byKey(const Key('driver_requests_tab_bar')),
+    matching: find.byWidgetPredicate(
+      (widget) => widget is Tab && (widget.text ?? '').startsWith('$name ('),
+    ),
+  );
+  expect(tab, findsOneWidget);
+  await tester.ensureVisible(tab);
+  await tester.tap(tab);
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets('Stored place name is primary and coordinates are collapsed', (
     tester,
@@ -184,7 +213,7 @@ void main() {
 
     expect(find.text('Fixture searched place'), findsOneWidget);
     expect(find.text('Near the bridge'), findsOneWidget);
-    expect(find.text('Additional landmark (driver-entered)'), findsOneWidget);
+    expect(find.text('Landmark'), findsOneWidget);
     expect(find.text('6.914000, 79.965000'), findsNothing);
     expect(find.text('Technical location details'), findsNothing);
     expect(h.service.cancelCalls, 0);
@@ -203,6 +232,8 @@ void main() {
         );
         h.service.rows = [request];
         await h.mount(tester);
+        if (status == 'accepted') await _tab(tester, 'Active');
+        if (status == 'cancelled') await _tab(tester, 'Done');
 
         final card = find.byKey(const Key('driver_request_card_28'));
         final heading = find.byKey(const Key('driver_request_heading_28'));
@@ -222,7 +253,17 @@ void main() {
 
         final badge = find.byKey(const Key('driver_request_status_28'));
         expect(
-          find.descendant(of: badge, matching: find.text(request.statusLabel)),
+          find.descendant(
+            of: badge,
+            matching: find.text(
+              request.isCompletedAwaitingPayment
+                  ? 'Payment pending'
+                  : driverRequestFriendlyStatus(
+                      request.status,
+                      request.statusLabel,
+                    ),
+            ),
+          ),
           findsOneWidget,
         );
         expect(
@@ -270,6 +311,37 @@ void main() {
     );
   }
 
+  testWidgets('New Active Done filters never mix status groups', (
+    tester,
+  ) async {
+    final h = _Harness();
+    h.service.rows = [
+      _request(id: 28, status: 'requested'),
+      _request(id: 29, status: 'matched'),
+      _request(id: 30, status: 'accepted', accepted: true),
+      _request(id: 31, status: 'in_progress', accepted: true),
+      _request(id: 32, status: 'completed', accepted: true),
+      _request(id: 33, status: 'cancelled'),
+    ];
+    await h.mount(tester);
+    expect(find.text('New (2)'), findsOneWidget);
+    expect(find.text('Active (2)'), findsOneWidget);
+    expect(find.text('Done (2)'), findsOneWidget);
+    expect(find.byKey(const Key('driver_request_card_28')), findsOneWidget);
+    expect(find.byKey(const Key('driver_request_card_29')), findsOneWidget);
+    expect(find.byKey(const Key('driver_request_card_30')), findsNothing);
+    await _tab(tester, 'Active');
+    expect(find.byKey(const Key('driver_request_card_30')), findsOneWidget);
+    expect(find.byKey(const Key('driver_request_card_31')), findsOneWidget);
+    expect(find.byKey(const Key('driver_request_card_28')), findsNothing);
+    await _tab(tester, 'Done');
+    expect(find.byKey(const Key('driver_request_card_32')), findsOneWidget);
+    expect(find.byKey(const Key('driver_request_card_33')), findsOneWidget);
+    expect(find.byKey(const Key('driver_request_card_30')), findsNothing);
+    expect(h.service.cancelCalls, 0);
+    expect(h.service.completionCalls, 0);
+  });
+
   testWidgets('Missing optional card data uses honest fallbacks', (
     tester,
   ) async {
@@ -310,6 +382,7 @@ void main() {
     expect(find.textContaining('CAR-1717'), findsOneWidget);
     expect(h.service.cancelCalls, 0);
     expect(h.service.completionCalls, 0);
+    expect(find.byKey(const Key('driver_requests_refresh')), findsNothing);
   });
 
   testWidgets('Empty history offers reporting a breakdown', (tester) async {
@@ -334,6 +407,8 @@ void main() {
     expect(find.text('Coordinates: 6.914000, 79.965000'), findsOneWidget);
     expect(find.text('Technical location details'), findsNothing);
     expect(find.byKey(const Key('driver_request_no_provider')), findsOneWidget);
+    // The new screen intentionally collapses historical detail until asked.
+    await _tap(tester, 'driver_request_history_28');
     expect(find.text('Driver requested roadside assistance.'), findsOneWidget);
     expect(find.byKey(const Key('driver_request_cancel_28')), findsOneWidget);
     expect(
@@ -356,6 +431,7 @@ void main() {
     await _tap(tester, 'driver_request_confirm_action');
     expect(h.service.cancelCalls, 1);
     expect(h.service.cancelIds, [28]);
+    expect(find.text('Done (1)'), findsOneWidget);
     expect(find.byKey(const Key('driver_request_card_28')), findsOneWidget);
     expect(find.textContaining(RegExp(r'Request\s*#\s*\d+')), findsNothing);
     expect(
@@ -373,6 +449,7 @@ void main() {
       _request(status: 'awaiting_driver_confirmation', accepted: true),
     ];
     await h.mount(tester);
+    await _tab(tester, 'Active');
     await _tap(tester, 'driver_request_open_28');
     expect(find.text('Demo Garage'), findsOneWidget);
     expect(find.byKey(const Key('driver_request_cancel_28')), findsNothing);
@@ -381,6 +458,7 @@ void main() {
     await _tap(tester, 'driver_request_confirm_action');
     expect(h.service.completionCalls, 1);
     expect(h.service.completionIds, [28]);
+    expect(find.text('Done (1)'), findsOneWidget);
     expect(
       find.byKey(const Key('driver_request_payment_pending')),
       findsOneWidget,
@@ -536,22 +614,49 @@ void main() {
             .onPressed,
         isNotNull,
       );
+      // New contains only requested and matched, not already accepted jobs.
       expect(find.byKey(const Key('driver_request_cancel_30')), findsNothing);
-
-      for (final id in [28, 29, 30]) {
+      for (final id in [28, 29]) {
         expect(find.byKey(Key('driver_request_open_$id')), findsOneWidget);
       }
+      expect(find.byKey(const Key('driver_request_open_30')), findsNothing);
+      await _tab(tester, 'Active');
+      expect(find.byKey(const Key('driver_request_open_30')), findsOneWidget);
+      expect(find.byKey(const Key('driver_request_cancel_30')), findsNothing);
+      await _tab(tester, 'New');
 
       h.service.rows = [
         _request(id: 28, status: 'accepted', accepted: true),
         _request(id: 29, status: 'matched'),
         _request(id: 30, status: 'accepted', accepted: true),
       ];
-      await _tap(tester, 'driver_requests_refresh');
+      // When a garage accepts a New request, foreground polling moves the
+      // Driver to Active so the newly accepted request stays visible.
+      // The still-matched request must remain cancellable in New.
+      expect(find.byKey(const Key('driver_requests_refresh')), findsNothing);
+      await tester.pump(const Duration(seconds: 15));
+      await tester.pumpAndSettle();
 
+      expect(find.text('New (1)'), findsOneWidget);
+      expect(find.text('Active (2)'), findsOneWidget);
+      expect(find.byKey(const Key('driver_request_open_28')), findsOneWidget);
+      expect(find.byKey(const Key('driver_request_open_30')), findsOneWidget);
       expect(find.byKey(const Key('driver_request_cancel_28')), findsNothing);
-      expect(find.byKey(const Key('driver_request_cancel_29')), findsOneWidget);
+      expect(find.byKey(const Key('driver_request_cancel_29')), findsNothing);
+
+      await _tab(tester, 'New');
+      expect(find.byKey(const Key('driver_request_open_28')), findsNothing);
+      expect(find.byKey(const Key('driver_request_open_29')), findsOneWidget);
+      final matchedCancel = find.byKey(const Key('driver_request_cancel_29'));
+      expect(matchedCancel, findsOneWidget);
+      expect(tester.widget<OutlinedButton>(matchedCancel).onPressed, isNotNull);
+
+      await _tab(tester, 'Active');
+      expect(find.byKey(const Key('driver_request_open_28')), findsOneWidget);
+      expect(find.byKey(const Key('driver_request_open_30')), findsOneWidget);
+      expect(find.byKey(const Key('driver_request_cancel_28')), findsNothing);
       expect(h.service.cancelCalls, 0);
+      expect(h.service.completionCalls, 0);
     },
   );
 
@@ -574,11 +679,16 @@ void main() {
       expect(h.service.cancelCalls, 1);
       expect(h.service.detailCalls, 1);
       expect(h.service.listCalls, 2);
+      expect(find.text('Active (1)'), findsOneWidget);
+      expect(find.byKey(const Key('driver_request_open_28')), findsOneWidget);
       expect(find.byKey(const Key('driver_request_cancel_28')), findsNothing);
+      // The feedback is above the status-filtered cards: it cannot disappear
+      // when the server moved this request to Active during the race.
       expect(find.textContaining('can no longer be cancelled'), findsOneWidget);
       expect(h.busyChanges, [true, false]);
 
-      await _tap(tester, 'driver_requests_refresh');
+      await tester.pump(const Duration(seconds: 15));
+      await tester.pumpAndSettle();
       expect(h.service.cancelCalls, 1);
     },
   );
@@ -597,9 +707,12 @@ void main() {
       ];
       await h.mount(tester);
 
+      await _tab(tester, 'Active');
       await _tap(tester, 'driver_request_open_29');
       expect(find.text('Demo Garage'), findsOneWidget);
-
+      // Changing tabs intentionally collapses the previously expanded card.
+      // The other request remains accessible and its data is not overwritten.
+      await _tab(tester, 'New');
       await _tap(tester, 'driver_request_cancel_28');
       await _tap(tester, 'driver_request_confirm_action');
 
@@ -615,7 +728,20 @@ void main() {
         'awaiting_driver_confirmation',
       );
 
+      // The just-cancelled request moves to Done, with visible feedback.
+      expect(find.text('Done (1)'), findsOneWidget);
+      expect(find.byKey(const Key('driver_request_card_28')), findsOneWidget);
+      expect(
+        find.byKey(const Key('driver_request_action_feedback')),
+        findsOneWidget,
+      );
+
+      // Active request 29 is unchanged and can still be reopened for
+      // completion. No unrelated completion or cancellation was sent.
+      await _tab(tester, 'Active');
       final otherCard = find.byKey(const Key('driver_request_card_29'));
+      expect(otherCard, findsOneWidget);
+      await _tap(tester, 'driver_request_open_29');
       expect(
         find.descendant(
           of: otherCard,
@@ -626,13 +752,6 @@ void main() {
       expect(find.text('Demo Garage'), findsOneWidget);
       expect(
         find.byKey(const Key('driver_request_complete_button')),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: find.byKey(const Key('driver_request_card_28')),
-          matching: find.byKey(const Key('driver_request_action_feedback')),
-        ),
         findsOneWidget,
       );
     },
@@ -808,4 +927,164 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets('Foreground requests refresh without a manual tap or mutation', (
+    tester,
+  ) async {
+    final h = _Harness();
+    h.service.rows = [_request(status: 'matched')];
+    await h.mount(tester);
+    expect(h.service.listCalls, 1);
+    expect(find.text('New (1)'), findsOneWidget);
+
+    // A garage has accepted the offer on another device.
+    h.service.rows = [_request(status: 'accepted', accepted: true)];
+    await tester.pump(const Duration(seconds: 15));
+    await tester.pumpAndSettle();
+
+    expect(h.service.listCalls, greaterThanOrEqualTo(2));
+    expect(find.text('Active (1)'), findsOneWidget);
+    expect(h.service.cancelCalls, 0);
+    expect(h.service.completionCalls, 0);
+    await tester.tap(find.text('Active (1)'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('driver_request_card_28')), findsOneWidget);
+  });
+  testWidgets('History is left aligned and hides technical charge revision', (
+    tester,
+  ) async {
+    final h = _Harness();
+    h.service.rows = [
+      _request(
+        status: 'awaiting_driver_confirmation',
+        accepted: true,
+        finalServiceCharge: '2500.00',
+        serviceChargeRevision: 1,
+        workSummary: 'Changed the battery',
+        history: [
+          DriverRequestEvent(
+            status: 'requested',
+            label: 'Requested',
+            note: 'The Driver requested roadside assistance.',
+            timestamp: DateTime.utc(2026, 11, 17, 6, 40),
+          ),
+          DriverRequestEvent(
+            status: 'in_progress',
+            label: 'Work in progress',
+            note: 'The garage started the work.',
+            timestamp: DateTime.utc(2026, 11, 17, 7, 0),
+          ),
+        ],
+      ),
+    ];
+    await h.mount(tester);
+    await _tab(tester, 'Active');
+    await _tap(tester, 'driver_request_open_28');
+
+    expect(find.text('LKR 2500.00'), findsOneWidget);
+    expect(find.textContaining('Charge revision 1'), findsNothing);
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const Key('driver_request_charge_revision_28')),
+          )
+          .data,
+      contains('contact the garage'),
+    );
+
+    await _tap(tester, 'driver_request_history_28');
+    final requested = find.textContaining('Requested ·');
+    final inProgress = find.textContaining('Work in progress ·');
+    expect(requested, findsOneWidget);
+    expect(inProgress, findsOneWidget);
+    expect(
+      tester.getTopLeft(requested).dx,
+      closeTo(tester.getTopLeft(inProgress).dx, 0.5),
+    );
+
+    await _tap(tester, 'driver_request_complete_button');
+    expect(find.textContaining('(revision 1)'), findsNothing);
+    expect(find.textContaining('LKR 2500.00'), findsNWidgets(2));
+    expect(h.service.completionCalls, 0);
+  });
+
+  testWidgets('Unpaid confirmed service is visibly payment pending', (
+    tester,
+  ) async {
+    final h = _Harness();
+    h.service.rows = [
+      _request(
+        status: 'completed',
+        accepted: true,
+        finalServiceCharge: '2500.00',
+        serviceChargeRevision: 1,
+        workSummary: 'Changed the battery',
+      ),
+    ];
+    await h.mount(tester);
+    await _tab(tester, 'Done');
+
+    final badge = find.byKey(const Key('driver_request_status_28'));
+    expect(
+      find.descendant(of: badge, matching: find.text('Payment pending')),
+      findsOneWidget,
+    );
+    await _tap(tester, 'driver_request_open_28');
+    expect(
+      find.byKey(const Key('driver_request_payment_pending')),
+      findsOneWidget,
+    );
+    expect(find.text('Payment pending'), findsNWidgets(2));
+    expect(h.service.cancelCalls, 0);
+    expect(h.service.completionCalls, 0);
+  });
+
+  testWidgets('Charge correction reason is an indented history sub-point', (
+    tester,
+  ) async {
+    final h = _Harness();
+    h.service.rows = [
+      _request(
+        status: 'completed',
+        accepted: true,
+        finalServiceCharge: '2000.00',
+        serviceChargeRevision: 3,
+        workSummary: 'Changed the battery',
+        history: [
+          DriverRequestEvent(
+            status: 'awaiting_driver_confirmation',
+            label: 'Confirm completed work',
+            note:
+                'Final service charge corrected: LKR 3000.00 to '
+                'LKR 2000.00. Charge revision 3. Reason: Revised parts price',
+            timestamp: DateTime.utc(2026, 11, 17, 10, 30),
+          ),
+          DriverRequestEvent(
+            status: 'completed',
+            label: 'Completed',
+            note: 'Driver confirmed completion of the roadside service.',
+            timestamp: DateTime.utc(2026, 11, 17, 11, 0),
+          ),
+        ],
+      ),
+    ];
+    await h.mount(tester);
+    await _tab(tester, 'Done');
+    await _tap(tester, 'driver_request_open_28');
+    await _tap(tester, 'driver_request_history_28');
+
+    final summary = find.text(
+      'Final service charge corrected: LKR 3000.00 to '
+      'LKR 2000.00. Charge revision 3.',
+    );
+    final reason = find.text('Reason: Revised parts price');
+    expect(summary, findsOneWidget);
+    expect(reason, findsOneWidget);
+    expect(find.textContaining('Service confirmed ·'), findsOneWidget);
+    expect(
+      tester.getTopLeft(reason).dx,
+      greaterThan(tester.getTopLeft(summary).dx),
+    );
+    expect(h.service.cancelCalls, 0);
+    expect(h.service.completionCalls, 0);
+  });
 }

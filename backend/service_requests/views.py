@@ -1,3 +1,4 @@
+from django.db import OperationalError
 from rest_framework import generics, serializers, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -8,7 +9,9 @@ from matching.models import ProviderMatch
 
 from .models import ServiceRequest
 from .serializers import (
+    DriverCompletionConfirmationSerializer,
     ProviderAssignedServiceRequestSerializer,
+    ProviderChargeCorrectionSerializer,
     ProviderIncomingMatchSerializer,
     ProviderStatusUpdateSerializer,
     ServiceRequestCreateSerializer,
@@ -21,6 +24,7 @@ from .services import (
     accept_provider_match,
     cancel_driver_request,
     confirm_driver_completion,
+    correct_service_charge,
     create_service_request_and_match,
     get_blocking_request,
     reject_provider_match,
@@ -40,113 +44,84 @@ def workflow_error_response(error):
         response_status = status.HTTP_409_CONFLICT
     else:
         response_status = status.HTTP_400_BAD_REQUEST
-
     return Response(response_data, status=response_status)
+
+
+class WorkflowDatabaseErrorMixin:
+    def handle_exception(self, exc):
+        if isinstance(exc, OperationalError):
+            return Response(
+                {
+                    "code": "workflow_confirmation_unavailable",
+                    "detail": (
+                        "The action could not be confirmed. Refresh the "
+                        "request before taking another action. Do not "
+                        "automatically repeat the submission."
+                    ),
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                headers={"Cache-Control": "no-store"},
+            )
+        return super().handle_exception(exc)
 
 
 def driver_request_queryset(driver):
     return (
         ServiceRequest.objects.filter(driver=driver)
         .select_related(
-            "driver",
-            "vehicle",
-            "issue_report",
-            "issue_category",
-            "possible_fault_area",
-            "accepted_provider",
-            "accepted_provider__user",
+            "driver", "vehicle", "issue_report", "issue_category",
+            "possible_fault_area", "accepted_provider", "accepted_provider__user",
         )
-        .prefetch_related(
-            "status_history__changed_by",
-        )
+        .prefetch_related("status_history__changed_by")
     )
 
 
 def provider_assigned_queryset(provider_user):
     return (
-        ServiceRequest.objects.filter(
-            accepted_provider__user=provider_user,
-        )
+        ServiceRequest.objects.filter(accepted_provider__user=provider_user)
         .select_related(
-            "driver",
-            "vehicle",
-            "issue_report",
-            "issue_category",
-            "possible_fault_area",
-            "accepted_provider",
-            "accepted_provider__user",
+            "driver", "vehicle", "issue_report", "issue_category",
+            "possible_fault_area", "accepted_provider", "accepted_provider__user",
         )
-        .prefetch_related(
-            "status_history__changed_by",
-        )
+        .prefetch_related("status_history__changed_by")
     )
 
 
-class DriverServiceRequestListCreateView(generics.GenericAPIView):
+class DriverServiceRequestListCreateView(WorkflowDatabaseErrorMixin, generics.GenericAPIView):
     permission_classes = [IsAuthenticated, IsDriver]
 
     def get(self, request):
         queryset = driver_request_queryset(request.user)
-
         requested_status = request.query_params.get("status")
-
         if requested_status:
             if requested_status not in ServiceRequest.Status.values:
                 raise serializers.ValidationError(
-                    {
-                        "status": "Enter a valid service request status.",
-                    }
+                    {"status": "Enter a valid service request status."}
                 )
-
             queryset = queryset.filter(status=requested_status)
-
-        serializer = ServiceRequestSerializer(
-            queryset,
-            many=True,
-            context={"request": request},
-        )
-
-        return Response(
-            serializer.data,
-            status=status.HTTP_200_OK,
-        )
+        serializer = ServiceRequestSerializer(queryset, many=True, context={"request": request})
+        return Response(serializer.data, status=status.HTTP_200_OK)
 
     def post(self, request):
-        serializer = ServiceRequestCreateSerializer(
-            data=request.data,
-        )
+        serializer = ServiceRequestCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-
         try:
             service_request, match_count = create_service_request_and_match(
-                driver=request.user,
-                validated_data=serializer.validated_data,
+                driver=request.user, validated_data=serializer.validated_data
             )
         except ServiceWorkflowError as error:
             return workflow_error_response(error)
-
-        service_request = driver_request_queryset(request.user).get(
-            pk=service_request.pk
-        )
-
+        service_request = driver_request_queryset(request.user).get(pk=service_request.pk)
         if match_count:
-            message = (
-                f"Roadside assistance requested. "
-                f"{match_count} suitable Provider match(es) found."
-            )
+            message = f"Roadside assistance requested. {match_count} suitable Provider match(es) found."
         else:
-            message = (
-                "Roadside assistance requested. No suitable Provider "
-                "is currently available."
-            )
-
+            message = "Roadside assistance requested. No suitable Provider is currently available."
         return Response(
             {
                 "message": message,
                 "match_count": match_count,
                 "service_request": ServiceRequestSerializer(
-                    service_request,
-                    context={"request": request},
+                    service_request, context={"request": request}
                 ).data,
             },
             status=status.HTTP_201_CREATED,
@@ -158,19 +133,14 @@ class DriverAssistanceEligibilityView(APIView):
 
     def get(self, request):
         blocking_request = get_blocking_request(request.user)
-
         if blocking_request is None:
             reason = "eligible"
         elif blocking_request.status == ServiceRequest.Status.COMPLETED:
             reason = "payment_required"
         else:
             reason = "active_request"
-
         return Response(
-            {
-                "eligible": blocking_request is None,
-                "reason": reason,
-            },
+            {"eligible": blocking_request is None, "reason": reason},
             status=status.HTTP_200_OK,
             headers={"Cache-Control": "no-store"},
         )
@@ -184,58 +154,53 @@ class DriverServiceRequestDetailView(generics.RetrieveAPIView):
         return driver_request_queryset(self.request.user)
 
 
-class DriverConfirmCompletionView(APIView):
+class DriverConfirmCompletionView(WorkflowDatabaseErrorMixin, APIView):
     permission_classes = [IsAuthenticated, IsDriver]
 
     def post(self, request, pk):
+        serializer = DriverCompletionConfirmationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         try:
             service_request = confirm_driver_completion(
                 service_request_id=pk,
                 driver=request.user,
+                reviewed_service_charge=serializer.validated_data.get(
+                    "reviewed_service_charge"
+                ),
+                reviewed_service_charge_revision=serializer.validated_data.get(
+                    "reviewed_service_charge_revision"
+                ),
             )
         except ServiceWorkflowError as error:
             return workflow_error_response(error)
-
-        service_request = driver_request_queryset(request.user).get(
-            pk=service_request.pk
-        )
-
+        service_request = driver_request_queryset(request.user).get(pk=service_request.pk)
         return Response(
             {
-                "message": (
-                    "Service completion confirmed. " "Payment is now required."
-                ),
+                "message": "Service completion confirmed. Payment is now required.",
                 "service_request": ServiceRequestSerializer(
-                    service_request,
-                    context={"request": request},
+                    service_request, context={"request": request}
                 ).data,
             },
             status=status.HTTP_200_OK,
         )
 
 
-class DriverCancelServiceRequestView(APIView):
+class DriverCancelServiceRequestView(WorkflowDatabaseErrorMixin, APIView):
     permission_classes = [IsAuthenticated, IsDriver]
 
     def post(self, request, pk):
         try:
             service_request = cancel_driver_request(
-                service_request_id=pk,
-                driver=request.user,
+                service_request_id=pk, driver=request.user
             )
         except ServiceWorkflowError as error:
             return workflow_error_response(error)
-
-        service_request = driver_request_queryset(request.user).get(
-            pk=service_request.pk
-        )
-
+        service_request = driver_request_queryset(request.user).get(pk=service_request.pk)
         return Response(
             {
                 "message": "Service request cancelled.",
                 "service_request": ServiceRequestSerializer(
-                    service_request,
-                    context={"request": request},
+                    service_request, context={"request": request}
                 ).data,
             },
             status=status.HTTP_200_OK,
@@ -250,76 +215,60 @@ class ProviderIncomingMatchListView(generics.ListAPIView):
         return (
             ProviderMatch.objects.filter(
                 provider_profile__user=self.request.user,
-                response_status=(ProviderMatch.ResponseStatus.PENDING),
-                service_request__status=(ServiceRequest.Status.MATCHED),
+                response_status=ProviderMatch.ResponseStatus.PENDING,
+                service_request__status=ServiceRequest.Status.MATCHED,
                 service_request__accepted_provider__isnull=True,
             )
             .select_related(
-                "provider_profile",
-                "matched_capability",
-                "service_request",
-                "service_request__vehicle",
-                "service_request__issue_report",
+                "provider_profile", "matched_capability", "service_request",
+                "service_request__vehicle", "service_request__issue_report",
                 "service_request__issue_category",
                 "service_request__possible_fault_area",
             )
-            .order_by(
-                "service_request__requested_at",
-                "rank",
-            )
+            .order_by("service_request__requested_at", "rank")
         )
 
 
-class ProviderAcceptMatchView(APIView):
+class ProviderAcceptMatchView(WorkflowDatabaseErrorMixin, APIView):
     permission_classes = [IsAuthenticated, IsProvider]
 
     def post(self, request, match_id):
         try:
             service_request, provider_match = accept_provider_match(
-                match_id=match_id,
-                provider_user=request.user,
+                match_id=match_id, provider_user=request.user
             )
         except ServiceWorkflowError as error:
             return workflow_error_response(error)
-
-        service_request = provider_assigned_queryset(request.user).get(
-            pk=service_request.pk
-        )
-
+        service_request = provider_assigned_queryset(request.user).get(pk=service_request.pk)
         return Response(
             {
                 "message": "Service request accepted.",
                 "match_id": provider_match.id,
-                "response_status": (provider_match.response_status),
-                "service_request": (
-                    ProviderAssignedServiceRequestSerializer(
-                        service_request,
-                        context={"request": request},
-                    ).data
-                ),
+                "response_status": provider_match.response_status,
+                "service_request": ProviderAssignedServiceRequestSerializer(
+                    service_request, context={"request": request}
+                ).data,
             },
             status=status.HTTP_200_OK,
         )
 
 
-class ProviderRejectMatchView(APIView):
+class ProviderRejectMatchView(WorkflowDatabaseErrorMixin, APIView):
     permission_classes = [IsAuthenticated, IsProvider]
 
     def post(self, request, match_id):
         try:
             service_request, provider_match = reject_provider_match(
-                match_id=match_id,
-                provider_user=request.user,
+                match_id=match_id, provider_user=request.user
             )
         except ServiceWorkflowError as error:
             return workflow_error_response(error)
-
         return Response(
             {
                 "message": "Provider match rejected.",
                 "match_id": provider_match.id,
-                "response_status": (provider_match.response_status),
-                "service_request_status": (service_request.status),
+                "response_status": provider_match.response_status,
+                "service_request_status": service_request.status,
             },
             status=status.HTTP_200_OK,
         )
@@ -341,43 +290,64 @@ class ProviderAssignedRequestDetailView(generics.RetrieveAPIView):
         return provider_assigned_queryset(self.request.user)
 
 
-class ProviderAssignedStatusView(APIView):
+class ProviderChargeCorrectionView(WorkflowDatabaseErrorMixin, APIView):
     permission_classes = [IsAuthenticated, IsProvider]
 
     def patch(self, request, pk):
-        serializer = ProviderStatusUpdateSerializer(
-            data=request.data,
-        )
+        serializer = ProviderChargeCorrectionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        try:
+            service_request = correct_service_charge(
+                service_request_id=pk,
+                provider_user=request.user,
+                final_service_charge=serializer.validated_data["final_service_charge"],
+                expected_charge_revision=serializer.validated_data["expected_charge_revision"],
+                reason=serializer.validated_data["reason"],
+            )
+        except ServiceWorkflowError as error:
+            return workflow_error_response(error)
+        service_request = provider_assigned_queryset(request.user).get(pk=service_request.pk)
+        return Response(
+            {
+                "message": (
+                    "Service charge corrected. The Driver must review the latest amount."
+                ),
+                "service_request": ProviderAssignedServiceRequestSerializer(
+                    service_request, context={"request": request}
+                ).data,
+            },
+            status=status.HTTP_200_OK,
+        )
 
+
+class ProviderAssignedStatusView(WorkflowDatabaseErrorMixin, APIView):
+    permission_classes = [IsAuthenticated, IsProvider]
+
+    def patch(self, request, pk):
+        serializer = ProviderStatusUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         try:
             service_request = transition_provider_status(
                 service_request_id=pk,
                 provider_user=request.user,
                 new_status=serializer.validated_data["status"],
                 provider_notes=serializer.validated_data.get("provider_notes"),
+                final_service_charge=serializer.validated_data.get("final_service_charge"),
+                work_summary=serializer.validated_data.get("work_summary"),
             )
         except ServiceWorkflowError as error:
             return workflow_error_response(error)
-
-        service_request = provider_assigned_queryset(request.user).get(
-            pk=service_request.pk
-        )
-
+        service_request = provider_assigned_queryset(request.user).get(pk=service_request.pk)
         if service_request.status == ServiceRequest.Status.AWAITING_DRIVER_CONFIRMATION:
-            message = "Work marked as finished. " "Waiting for Driver confirmation."
+            message = "Work marked as finished. Waiting for Driver confirmation."
         else:
             message = "Service request status updated."
-
         return Response(
             {
                 "message": message,
-                "service_request": (
-                    ProviderAssignedServiceRequestSerializer(
-                        service_request,
-                        context={"request": request},
-                    ).data
-                ),
+                "service_request": ProviderAssignedServiceRequestSerializer(
+                    service_request, context={"request": request}
+                ).data,
             },
             status=status.HTTP_200_OK,
         )

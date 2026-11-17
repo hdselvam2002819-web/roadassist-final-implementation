@@ -1,7 +1,16 @@
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from rest_framework import serializers
+
+from vehicles.makes import MAKE_CHOICES, normalize_makes
+from .services import (
+    garage_readiness,
+    reconcile_availability,
+    save_capability,
+    set_availability,
+)
 
 from .models import ProviderCapability, ProviderProfile
 from vehicles.models import Vehicle
@@ -40,6 +49,18 @@ class ProviderProfileSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    readiness = serializers.SerializerMethodField()
+
+    def get_readiness(self, obj):
+        return garage_readiness(obj)
+
+    def validate_provider_type(self, value):
+        if value != ProviderProfile.ProviderType.GARAGE:
+            raise serializers.ValidationError(
+                "Only Garage setup is supported by this prototype."
+            )
+        return value
+
     class Meta:
         model = ProviderProfile
         fields = (
@@ -53,11 +74,13 @@ class ProviderProfileSerializer(serializers.ModelSerializer):
             "city_or_area",
             "latitude",
             "longitude",
+            "location_label",
             "service_radius_km",
             "description",
             "is_available",
             "is_verified",
             "is_active",
+            "readiness",
             "created_at",
             "updated_at",
         )
@@ -67,9 +90,11 @@ class ProviderProfileSerializer(serializers.ModelSerializer):
             "provider_type_display",
             "latitude",
             "longitude",
+            "location_label",  # Only the dedicated location endpoint may set it.
             "is_available",
             "is_verified",
             "is_active",
+            "readiness",
             "created_at",
             "updated_at",
         )
@@ -81,12 +106,35 @@ class ProviderProfileSerializer(serializers.ModelSerializer):
         return instance
 
     def update(self, instance, validated_data):
-        for field, value in validated_data.items():
-            setattr(instance, field, value)
-
-        run_model_validation(instance)
-        instance.save()
-        return instance
+        # Lock the profile before evaluating approval invalidation/readiness.
+        with transaction.atomic():
+            current = (
+                ProviderProfile.objects.select_for_update()
+                .select_related("user")
+                .get(pk=instance.pk, user_id=instance.user_id)
+            )
+            material_fields = (
+                "provider_type",
+                "business_name",
+                "contact_number",
+                "address",
+                "city_or_area",
+                "service_radius_km",
+            )
+            material_change = any(
+                field in validated_data
+                and getattr(current, field) != validated_data[field]
+                for field in material_fields
+            )
+            for field, value in validated_data.items():
+                setattr(current, field, value)
+            if material_change:
+                current.is_verified = False
+                current.is_available = False
+            run_model_validation(current)
+            reconcile_availability(current)
+            current.save()
+            return current
 
 
 class ProviderAvailabilitySerializer(serializers.ModelSerializer):
@@ -97,15 +145,7 @@ class ProviderAvailabilitySerializer(serializers.ModelSerializer):
         fields = ("is_available",)
 
     def update(self, instance, validated_data):
-        instance.is_available = validated_data["is_available"]
-        run_model_validation(instance)
-        instance.save(
-            update_fields=[
-                "is_available",
-                "updated_at",
-            ]
-        )
-        return instance
+        return set_availability(instance.pk, validated_data["is_available"])
 
 
 class ProviderLocationSerializer(serializers.ModelSerializer):
@@ -125,27 +165,52 @@ class ProviderLocationSerializer(serializers.ModelSerializer):
         required=True,
         allow_null=False,
     )
+    location_label = serializers.CharField(
+        max_length=200,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+    )
 
     class Meta:
         model = ProviderProfile
         fields = (
             "latitude",
             "longitude",
+            "location_label",
         )
 
     def update(self, instance, validated_data):
-        instance.latitude = validated_data["latitude"]
-        instance.longitude = validated_data["longitude"]
-
-        run_model_validation(instance)
-        instance.save(
-            update_fields=[
-                "latitude",
-                "longitude",
-                "updated_at",
-            ]
-        )
-        return instance
+        with transaction.atomic():
+            current = (
+                ProviderProfile.objects.select_for_update()
+                .select_related("user")
+                .get(pk=instance.pk, user_id=instance.user_id)
+            )
+            pin_changed = (
+                current.latitude != validated_data["latitude"]
+                or current.longitude != validated_data["longitude"]
+            )
+            current.latitude = validated_data["latitude"]
+            current.longitude = validated_data["longitude"]
+            # Drop a stale landmark if the user picks a new pin without label.
+            current.location_label = validated_data.get("location_label", "")
+            if pin_changed:
+                current.is_verified = False
+                current.is_available = False
+            run_model_validation(current)
+            reconcile_availability(current)
+            current.save(
+                update_fields=[
+                    "latitude",
+                    "longitude",
+                    "location_label",
+                    "is_verified",
+                    "is_available",
+                    "updated_at",
+                ]
+            )
+            return current
 
 
 class ProviderCapabilitySerializer(serializers.ModelSerializer):
@@ -162,23 +227,27 @@ class ProviderCapabilitySerializer(serializers.ModelSerializer):
         source="get_vehicle_type_display",
         read_only=True,
     )
-
     supported_fuel_types = serializers.ListField(
         child=serializers.ChoiceField(
             choices=[
                 (value, label)
                 for value, label in Vehicle.FuelType.choices
                 if value != Vehicle.FuelType.OTHER
-            ],
+            ]
         ),
         required=False,
         allow_empty=True,
         max_length=4,
     )
+    supported_makes = serializers.ListField(
+        child=serializers.CharField(max_length=50),
+        required=False,
+        allow_empty=True,
+        max_length=len(MAKE_CHOICES),
+    )
+    supports_all_makes = serializers.BooleanField(required=False)
     assistance_types = serializers.ListField(
-        child=serializers.ChoiceField(
-            choices=AssistanceType.choices,
-        ),
+        child=serializers.ChoiceField(choices=AssistanceType.choices),
         required=False,
         allow_empty=True,
         max_length=2,
@@ -196,6 +265,8 @@ class ProviderCapabilitySerializer(serializers.ModelSerializer):
             "vehicle_type_display",
             "notes",
             "supported_fuel_types",
+            "supported_makes",
+            "supports_all_makes",
             "assistance_types",
             "can_handle_emergency",
             "is_active",
@@ -211,105 +282,135 @@ class ProviderCapabilitySerializer(serializers.ModelSerializer):
             "updated_at",
         )
 
-    def validate(self, attrs):
-        request = self.context["request"]
-
-        if self.instance is not None:
-            provider_profile = self.instance.provider_profile
-            current_issue_category = self.instance.issue_category
-            current_fault_area = self.instance.fault_area
-            current_vehicle_type = self.instance.vehicle_type
-            current_is_active = self.instance.is_active
-        else:
-            try:
-                provider_profile = request.user.provider_profile
-            except ProviderProfile.DoesNotExist:
-                raise serializers.ValidationError(
-                    {
-                        "detail": (
-                            "Create a ProviderProfile before adding "
-                            "provider capabilities."
-                        ),
-                    }
-                )
-
-            current_issue_category = None
-            current_fault_area = None
-            current_vehicle_type = None
-            current_is_active = True
-
-        issue_category = attrs.get(
-            "issue_category",
-            current_issue_category,
-        )
-        fault_area = attrs.get(
-            "fault_area",
-            current_fault_area,
-        )
-        vehicle_type = attrs.get(
-            "vehicle_type",
-            current_vehicle_type,
-        )
-        is_active = attrs.get(
-            "is_active",
-            current_is_active,
-        )
-
-        errors = {}
-
-        if issue_category is not None and not issue_category.is_active:
-            errors["issue_category"] = "The selected issue category is inactive."
-
-        if fault_area is not None:
-            if not fault_area.is_active:
-                errors["fault_area"] = "The selected fault area is inactive."
-            elif (
-                issue_category is not None
-                and fault_area.issue_category_id != issue_category.id
-            ):
-                errors["fault_area"] = (
-                    "The selected fault area must belong to the "
-                    "selected issue category."
-                )
-
-        if is_active and issue_category is not None:
-            duplicate_query = ProviderCapability.objects.filter(
-                provider_profile=provider_profile,
-                issue_category=issue_category,
-                vehicle_type=vehicle_type,
-                is_active=True,
+    def to_internal_value(self, data):
+        if not isinstance(data, dict):
+            raise serializers.ValidationError({"detail": "Supply a JSON object."})
+        allowed = {
+            field_name
+            for field_name, field in self.fields.items()
+            if not field.read_only
+        }
+        if any(key not in allowed for key in data):
+            raise serializers.ValidationError(
+                {"detail": "Unsupported capability fields were supplied."}
             )
+        return super().to_internal_value(data)
 
-            if fault_area is None:
-                duplicate_query = duplicate_query.filter(fault_area__isnull=True)
-            else:
-                duplicate_query = duplicate_query.filter(fault_area=fault_area)
-
-            if self.instance is not None:
-                duplicate_query = duplicate_query.exclude(pk=self.instance.pk)
-
-            if duplicate_query.exists():
-                errors["detail"] = (
-                    "An active capability with the same issue "
-                    "category, fault area, and vehicle type "
-                    "already exists."
-                )
-
-        if errors:
-            raise serializers.ValidationError(errors)
-
+    def validate(self, attrs):
+        if attrs.get("can_handle_emergency"):
+            raise serializers.ValidationError(
+                {
+                    "can_handle_emergency": "Emergency-specific capability is unavailable."
+                }
+            )
+        if "supported_makes" in attrs:
+            try:
+                attrs["supported_makes"] = normalize_makes(attrs["supported_makes"])
+            except ValueError as error:
+                raise serializers.ValidationError(
+                    {"supported_makes": str(error)}
+                ) from None
+        all_makes = attrs.get(
+            "supports_all_makes",
+            self.instance.supports_all_makes if self.instance else False,
+        )
+        makes = attrs.get(
+            "supported_makes",
+            self.instance.supported_makes if self.instance else [],
+        )
+        if all_makes and makes:
+            raise serializers.ValidationError(
+                {"supported_makes": "Select All makes or individual makes, not both."}
+            )
         return attrs
 
     def create(self, validated_data):
-        instance = ProviderCapability(**validated_data)
-        run_model_validation(instance)
-        instance.save()
-        return instance
+        profile = validated_data.pop("provider_profile")
+        return save_capability(profile.pk, validated_data)
 
     def update(self, instance, validated_data):
-        for field, value in validated_data.items():
-            setattr(instance, field, value)
+        return save_capability(
+            instance.provider_profile_id,
+            validated_data,
+            capability_id=instance.pk,
+        )
 
-        run_model_validation(instance)
-        instance.save()
-        return instance
+
+class ProviderCapabilityBatchSerializer(serializers.Serializer):
+    issue_category_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        allow_empty=False,
+        max_length=50,
+    )
+    vehicle_type = serializers.ChoiceField(choices=Vehicle.VehicleType.choices)
+    supported_makes = serializers.ListField(
+        child=serializers.CharField(max_length=50),
+        allow_empty=True,
+        default=list,
+        max_length=len(MAKE_CHOICES),
+    )
+    supports_all_makes = serializers.BooleanField(default=False)
+    supported_fuel_types = serializers.ListField(
+        child=serializers.ChoiceField(
+            choices=[
+                choice
+                for choice in Vehicle.FuelType.choices
+                if choice[0] != Vehicle.FuelType.OTHER
+            ]
+        ),
+        allow_empty=False,
+        max_length=4,
+    )
+    # Current UI declares ordinary assessment; advanced recovery is not
+    # implicitly included merely by removing the old service selector.
+    assistance_types = serializers.ListField(
+        child=serializers.ChoiceField(choices=AssistanceType.choices),
+        allow_empty=False,
+        max_length=2,
+        default=lambda: [AssistanceType.ASSESSMENT],
+    )
+    notes = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=2000,
+    )
+
+    def to_internal_value(self, data):
+        if not isinstance(data, dict):
+            raise serializers.ValidationError({"detail": "Supply a JSON object."})
+        if any(key not in self.fields for key in data):
+            raise serializers.ValidationError(
+                {"detail": "Unsupported batch fields were supplied."}
+            )
+        return super().to_internal_value(data)
+
+    def validate(self, attrs):
+        category_ids = attrs["issue_category_ids"]
+        fuels = attrs["supported_fuel_types"]
+        services = attrs["assistance_types"]
+        if len(category_ids) != len(set(category_ids)):
+            raise serializers.ValidationError(
+                {"issue_category_ids": "Duplicate categories are not allowed."}
+            )
+        if len(fuels) != len(set(fuels)):
+            raise serializers.ValidationError(
+                {"supported_fuel_types": "Duplicate fuels are not allowed."}
+            )
+        if len(services) != len(set(services)):
+            raise serializers.ValidationError(
+                {"assistance_types": "Duplicate services are not allowed."}
+            )
+        try:
+            attrs["supported_makes"] = normalize_makes(attrs["supported_makes"])
+        except ValueError as error:
+            raise serializers.ValidationError({"supported_makes": str(error)}) from None
+        if attrs["supports_all_makes"]:
+            if attrs["supported_makes"]:
+                raise serializers.ValidationError(
+                    {"supported_makes": "Do not combine All makes with a list."}
+                )
+        elif not attrs["supported_makes"]:
+            raise serializers.ValidationError(
+                {"supported_makes": "Select supported makes or All makes."}
+            )
+        return attrs

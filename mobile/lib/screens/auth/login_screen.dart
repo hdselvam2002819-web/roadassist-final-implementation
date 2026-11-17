@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -5,6 +7,61 @@ import '../../state/session_controller.dart';
 import 'register_screen.dart';
 import 'email_verification_screen.dart';
 import 'forgot_password_screen.dart';
+
+// Only the confirmed-success notice disappears automatically. A server
+// sign-out warning stays visible so the user has time to read it.
+class _AutoDismissNotice extends StatefulWidget {
+  const _AutoDismissNotice({super.key, required this.child, this.dismissAfter});
+
+  final Widget child;
+  final Duration? dismissAfter;
+
+  @override
+  State<_AutoDismissNotice> createState() => _AutoDismissNoticeState();
+}
+
+class _AutoDismissNoticeState extends State<_AutoDismissNotice> {
+  Timer? _dismissTimer;
+  bool _dismissed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _startDismissTimer();
+  }
+
+  void _startDismissTimer() {
+    _dismissTimer?.cancel();
+    _dismissed = false;
+
+    final duration = widget.dismissAfter;
+    if (duration == null) return;
+
+    _dismissTimer = Timer(duration, () {
+      if (!mounted) return;
+      setState(() => _dismissed = true);
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _AutoDismissNotice oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.dismissAfter != widget.dismissAfter) {
+      _startDismissTimer();
+    }
+  }
+
+  @override
+  void dispose() {
+    _dismissTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _dismissed ? const SizedBox.shrink() : widget.child;
+  }
+}
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -131,12 +188,11 @@ class _LoginScreenState extends State<LoginScreen> {
 
   String _logoutNoticeText(SessionLogoutResult result) {
     if (result.remoteRevocationConfirmed) {
-      return 'Signed out on this device. '
-          'The server confirmed revocation of this session\'s refresh token.';
+      return 'You\'ve logged out successfully.';
     }
 
-    return 'Signed out on this device. '
-        'Server sign-out could not be confirmed.';
+    return 'You\'ve signed out on this device, but we couldn\'t confirm '
+        'sign-out with the server.';
   }
 
   @override
@@ -273,39 +329,54 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
 
-                    if (session.errorMessage != null) ...[
-                      const SizedBox(height: 8),
-                      Semantics(
-                        liveRegion: true,
-                        child: Container(
-                          key: Key(
-                            isLogoutNotice
-                                ? 'login_logout_notice'
-                                : 'login_error_message',
-                          ),
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: messageBackground,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              ExcludeSemantics(
-                                child: Icon(
-                                  messageIcon,
-                                  color: messageForeground,
+                    if (isLogoutNotice || session.errorMessage != null) ...[
+                      _AutoDismissNotice(
+                        key: ObjectKey(
+                          isLogoutNotice ? logout : session.errorMessage,
+                        ),
+                        dismissAfter: confirmedLogout
+                            ? const Duration(seconds: 4)
+                            : null,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const SizedBox(height: 8),
+                            Semantics(
+                              liveRegion: true,
+                              child: Container(
+                                key: Key(
+                                  isLogoutNotice
+                                      ? 'login_logout_notice'
+                                      : 'login_error_message',
+                                ),
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: messageBackground,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    ExcludeSemantics(
+                                      child: Icon(
+                                        messageIcon,
+                                        color: messageForeground,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        messageText!,
+                                        style: TextStyle(
+                                          color: messageForeground,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  messageText!,
-                                  style: TextStyle(color: messageForeground),
-                                ),
-                              ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       ),
                     ],

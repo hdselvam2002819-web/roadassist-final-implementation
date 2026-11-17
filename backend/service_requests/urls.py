@@ -10,12 +10,12 @@ from .views import (
     ProviderAssignedRequestDetailView,
     ProviderAssignedRequestListView,
     ProviderAssignedStatusView,
+    ProviderChargeCorrectionView,
     ProviderIncomingMatchListView,
     ProviderRejectMatchView,
 )
 
 app_name = "service_requests"
-
 
 urlpatterns = [
     path(
@@ -57,6 +57,11 @@ urlpatterns = [
         "provider/assigned/<int:pk>/status/",
         ProviderAssignedStatusView.as_view(),
         name="provider-assigned-status",
+    ),
+    path(
+        "provider/assigned/<int:pk>/charge/",
+        ProviderChargeCorrectionView.as_view(),
+        name="provider-charge-correction",
     ),
     path(
         "<int:pk>/confirm-completion/",

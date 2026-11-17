@@ -1,5 +1,8 @@
 from decimal import Decimal
 
+from django.core.validators import MaxLengthValidator, MinValueValidator
+
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
@@ -108,9 +111,27 @@ class ServiceRequest(models.Model):
         default=None,
         help_text="NULL is reserved for pre-cutover requests.",
     )
+
     driver_notes = models.TextField(blank=True)
     provider_notes = models.TextField(blank=True)
+
+    final_service_charge = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        default=None,
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    work_summary = models.TextField(
+        blank=True,
+        default="",
+        validators=[MaxLengthValidator(2000)],
+    )
+    service_charge_revision = models.PositiveIntegerField(default=0)
+
     requested_at = models.DateTimeField(default=timezone.now)
+
     accepted_at = models.DateTimeField(blank=True, null=True)
     completed_at = models.DateTimeField(blank=True, null=True)
     cancelled_at = models.DateTimeField(blank=True, null=True)
@@ -119,6 +140,30 @@ class ServiceRequest(models.Model):
 
     class Meta:
         ordering = ["-requested_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        final_service_charge__isnull=True,
+                        work_summary="",
+                        service_charge_revision=0,
+                    )
+                    | (
+                        models.Q(
+                            final_service_charge__isnull=False,
+                            final_service_charge__gte=Decimal("0.00"),
+                            service_charge_revision__gte=1,
+                            status__in=[
+                                "awaiting_driver_confirmation",
+                                "completed",
+                            ],
+                        )
+                        & ~models.Q(work_summary="")
+                    )
+                ),
+                name="request_final_charge_valid",
+            ),
+        ]
 
     def clean(self):
         super().clean()
@@ -211,8 +256,43 @@ class ServiceRequest(models.Model):
                     "Breakdown longitude must be between -180 and 180."
                 )
 
+        if self.pk:
+            original = (
+                type(self)
+                .objects.filter(pk=self.pk)
+                .values(
+                    "status",
+                    "final_service_charge",
+                    "work_summary",
+                    "service_charge_revision",
+                )
+                .first()
+            )
+            if (
+                original is not None
+                and original["final_service_charge"] is not None
+                and (
+                    self.final_service_charge != original["final_service_charge"]
+                    or self.work_summary != original["work_summary"]
+                    or self.service_charge_revision
+                    != original["service_charge_revision"]
+                )
+            ):
+                if original["status"] == self.Status.COMPLETED:
+                    message = "Confirmed financial information cannot be changed."
+                else:
+                    message = (
+                        "Use the accepted Provider's charge-correction "
+                        "operation while awaiting Driver confirmation."
+                    )
+                errors["final_service_charge"] = message
+
         if errors:
             raise ValidationError(errors)
+
+    @property
+    def service_charge_currency(self):
+        return "LKR" if self.final_service_charge is not None else None
 
     @property
     def capability_scope(self):

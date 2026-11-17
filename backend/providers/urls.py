@@ -4,38 +4,49 @@ from .views import (
     ProviderAvailabilityView,
     ProviderCapabilityDetailView,
     ProviderCapabilityListCreateView,
+    ProviderCapabilityOptionsView,
+    ProviderCapabilityBatchView,
     ProviderLocationView,
     ProviderProfileView,
 )
 
-
-app_name = 'providers'
+app_name = "providers"
 
 
 urlpatterns = [
     path(
-        'profile/',
+        "profile/",
         ProviderProfileView.as_view(),
-        name='provider-profile',
+        name="provider-profile",
     ),
     path(
-        'availability/',
+        "availability/",
         ProviderAvailabilityView.as_view(),
-        name='provider-availability',
+        name="provider-availability",
     ),
     path(
-        'location/',
+        "location/",
         ProviderLocationView.as_view(),
-        name='provider-location',
+        name="provider-location",
     ),
     path(
-        'capabilities/',
+        "capabilities/",
         ProviderCapabilityListCreateView.as_view(),
-        name='provider-capability-list-create',
+        name="provider-capability-list-create",
     ),
     path(
-        'capabilities/<int:pk>/',
+        "capabilities/options/",
+        ProviderCapabilityOptionsView.as_view(),
+        name="provider-capability-options",
+    ),
+    path(
+        "capabilities/batch/",
+        ProviderCapabilityBatchView.as_view(),
+        name="provider-capability-batch",
+    ),
+    path(
+        "capabilities/<int:pk>/",
         ProviderCapabilityDetailView.as_view(),
-        name='provider-capability-detail',
+        name="provider-capability-detail",
     ),
 ]

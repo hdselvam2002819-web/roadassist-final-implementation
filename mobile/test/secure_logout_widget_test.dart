@@ -30,13 +30,11 @@ const _refreshB = 'fixture-widget-account-b-refresh';
 const _password = 'fixture-widget-login-password';
 const _privateText = 'fixture-private-backend-diagnostic';
 
-const _confirmedNotice =
-    'Signed out on this device. '
-    'The server confirmed revocation of this session\'s refresh token.';
+const _confirmedNotice = 'You\'ve logged out successfully.';
 
 const _unconfirmedNotice =
-    'Signed out on this device. '
-    'Server sign-out could not be confirmed.';
+    'You\'ve signed out on this device, but we couldn\'t confirm '
+    'sign-out with the server.';
 
 const _watchdog = Duration(seconds: 5);
 
@@ -764,6 +762,36 @@ Future<void> _tapBackend(
   await tester.pump();
 }
 
+Future<void> _tapConfirmedLogoutBackend(
+  WidgetTester tester,
+  Future<void> Function() checkpoint,
+) async {
+  // Step 1: Tap Logout without starting authentication cleanup.
+  await tester.ensureVisible(_logout);
+
+  await _real(tester, () async {
+    await tester.tap(_logout);
+  });
+
+  // Step 2: Render and verify the confirmation dialog.
+  await tester.pump();
+
+  expect(find.byKey(const Key('logout_confirmation_dialog')), findsOneWidget);
+
+  // Step 3: Explicitly confirm the logout.
+  await _real(tester, () async {
+    await tester.tap(find.byKey(const Key('logout_confirm_button')));
+  });
+
+  // Allow the confirmation Future to continue.
+  await tester.pump();
+
+  // Step 4: Observe the original secure logout operation.
+  await _real(tester, checkpoint);
+
+  await tester.pump();
+}
+
 Future<void> _tapNavigation(WidgetTester tester, Finder finder) async {
   await tester.ensureVisible(finder);
   await tester.tap(finder);
@@ -773,7 +801,7 @@ Future<void> _tapNavigation(WidgetTester tester, Finder finder) async {
 }
 
 Future<void> _logoutAndFinish(WidgetTester tester, _Harness h) {
-  return _tapBackend(tester, _logout, h.drain);
+  return _tapConfirmedLogoutBackend(tester, h.drain);
 }
 
 void _expectNoProtectedContent() {
@@ -987,6 +1015,38 @@ class _Snapshot {
 
 void main() {
   group('Shared Driver and Provider Logout UI', () {
+    testWidgets('Confirmed logout notice disappears after four seconds', (
+      tester,
+    ) async {
+      await _withHarness(tester, (h) async {
+        await _logoutAndFinish(tester, h);
+        _expectLogin(h, confirmed: true);
+
+        await tester.pump(const Duration(seconds: 4));
+
+        expect(_notice, findsNothing);
+        expect(find.text(_confirmedNotice), findsNothing);
+        expect(find.byType(LoginScreen), findsOneWidget);
+        expect(h.session.status, SessionStatus.signedOut);
+        expect(h.session.logoutInvocations, 1);
+      });
+    });
+
+    testWidgets('Unconfirmed server logout warning stays visible', (
+      tester,
+    ) async {
+      await _withHarness(tester, (h) async {
+        h.logoutStatus = 500;
+        await _logoutAndFinish(tester, h);
+        _expectLogin(h, confirmed: false);
+
+        await tester.pump(const Duration(seconds: 6));
+
+        _expectLogin(h, confirmed: false);
+        expect(h.session.logoutInvocations, 1);
+      });
+    });
+
     for (final role in ['driver', 'provider']) {
       testWidgets('$role sees accessible shared Logout action', (tester) async {
         await _withHarness(tester, (h) async {
@@ -1089,7 +1149,7 @@ void main() {
           final staleTap = tester.widget<TextButton>(_logout).onPressed!;
           final version = h.tokens.version;
 
-          await _tapBackend(tester, _logout, () async {
+          await _tapConfirmedLogoutBackend(tester, () async {
             await h.waitFor(deletion);
             await h.waitFor(remote);
           });
@@ -1409,7 +1469,7 @@ void main() {
           h.pauseLogout = remote;
         });
 
-        await _tapBackend(tester, _logout, () async {
+        await _tapConfirmedLogoutBackend(tester, () async {
           await h.waitFor(remote);
           await h.waitForVerifiedLocalCleanup();
         });

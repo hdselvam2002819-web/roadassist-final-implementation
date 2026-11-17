@@ -18,12 +18,19 @@ class MyVehiclesScreen extends StatefulWidget {
   State<MyVehiclesScreen> createState() => _MyVehiclesScreenState();
 }
 
-class _MyVehiclesScreenState extends State<MyVehiclesScreen> {
+class _MyVehiclesScreenState extends State<MyVehiclesScreen>
+    with WidgetsBindingObserver {
   List<VehicleModel> _vehicles = [];
   bool _started = false;
   bool _busy = false;
   bool _needsRefresh = true;
   int _generation = 0;
+  // Background vehicle checks are read-only. Never update an open editor or
+  // an archive/restore confirmation, and never replace an in-flight mutation.
+  Timer? _vehicleRefreshTimer;
+  bool _appInForeground = true;
+  bool _quietRefreshInFlight = false;
+  static const _vehicleRefreshEvery = Duration(seconds: 60);
 
   Object? _editor;
   VehicleModel? _editingVehicle;
@@ -94,6 +101,70 @@ class _MyVehiclesScreenState extends State<MyVehiclesScreen> {
       } catch (_) {
         // A dismissed Snackbar must not interrupt cleanup.
       }
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _vehicleRefreshTimer = Timer.periodic(_vehicleRefreshEvery, (_) {
+      unawaited(_refreshQuietly());
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appInForeground = state == AppLifecycleState.resumed;
+    if (!_appInForeground ||
+        !_current ||
+        _busy ||
+        _editor != null ||
+        _confirmation != null) {
+      return;
+    }
+    if (_needsRefresh) {
+      unawaited(_load());
+    } else {
+      unawaited(_refreshQuietly());
+    }
+  }
+
+  /// Verify the current list silently while the Driver is viewing vehicles.
+  /// A failed read leaves the last confirmed list in place. A server-side
+  /// mutation is never retried by this method.
+  Future<void> _refreshQuietly() async {
+    if (!_current ||
+        !_appInForeground ||
+        !_started ||
+        _busy ||
+        _needsRefresh ||
+        _editor != null ||
+        _confirmation != null ||
+        _quietRefreshInFlight) {
+      return;
+    }
+
+    final generation = _generation;
+    final service = context.read<VehicleService>();
+    _quietRefreshInFlight = true;
+    try {
+      final latest = await service.listVehicles();
+      if (!_owns(generation) ||
+          !_appInForeground ||
+          _busy ||
+          _needsRefresh ||
+          _editor != null ||
+          _confirmation != null) {
+        return;
+      }
+      setState(() => _vehicles = latest);
+    } catch (_) {
+      // This check is only background reconciliation. Preserve existing data.
+      // A visible Try again action remains available if an authoritative
+      // initial or post-mutation verification failed.
+    } finally {
+      _quietRefreshInFlight = false;
     }
   }
 
@@ -277,14 +348,14 @@ class _MyVehiclesScreenState extends State<MyVehiclesScreen> {
           _error = switch (error.statusCode) {
             401 =>
               'This change was not authorized and was not retried. '
-                  'Refresh vehicles before trying again.',
+                  'Check vehicles again before trying again.',
             403 => 'You do not have permission to change this vehicle.',
-            404 => 'This vehicle is no longer available. Refresh vehicles.',
-            429 => 'Too many requests. Wait, then refresh vehicles.',
+            404 => 'This vehicle is no longer available. Check vehicles again.',
+            429 => 'Too many requests. Wait, then check vehicles again.',
             400 => 'The change was rejected. Refresh vehicles and try again.',
             _ =>
               'The status change was not confirmed. It may already have '
-                  'been applied. Refresh vehicles before trying again.',
+                  'been applied. Check vehicles again before trying again.',
           };
         });
       }
@@ -294,7 +365,7 @@ class _MyVehiclesScreenState extends State<MyVehiclesScreen> {
           _needsRefresh = true;
           _error =
               'The status change was not confirmed. '
-              'Refresh vehicles before trying again.';
+              'Check vehicles again before trying again.';
         });
       }
     } finally {
@@ -465,11 +536,6 @@ class _MyVehiclesScreenState extends State<MyVehiclesScreen> {
                 'vehicle_add_button',
                 !_busy && !_needsRefresh ? () => _openEditor(null) : null,
               ),
-              _button(
-                'Refresh',
-                'vehicle_refresh_button',
-                !_busy ? () => unawaited(_load()) : null,
-              ),
             ],
           ),
           if (_busy) ...[
@@ -496,8 +562,17 @@ class _MyVehiclesScreenState extends State<MyVehiclesScreen> {
           if (_needsRefresh && !_busy) ...[
             const SizedBox(height: 12),
             const Text(
-              'Refresh successfully before making changes. '
-              'Any displayed records are the last loaded information.',
+              'Vehicle information could not be verified. The records shown '
+              'may be out of date. Check again before making changes.',
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: _button(
+                'Try again',
+                'vehicle_refresh_button',
+                () => unawaited(_load()),
+              ),
             ),
           ],
           const SizedBox(height: 24),
@@ -527,6 +602,8 @@ class _MyVehiclesScreenState extends State<MyVehiclesScreen> {
 
   @override
   void dispose() {
+    _vehicleRefreshTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _dismissFeedback();
     _generation++;
     _vehicles = [];

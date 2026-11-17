@@ -4,7 +4,9 @@ from math import asin, cos, isfinite, radians, sin, sqrt
 from django.core.exceptions import ValidationError
 from django.db import transaction
 
-from providers.models import ProviderCapability
+from providers.models import ProviderCapability, ProviderProfile
+from providers.services import business_details_complete
+from vehicles.makes import supports_vehicle_make
 
 from .models import ProviderMatch
 
@@ -70,12 +72,19 @@ def get_fault_area_score(service_request, capability, *, legacy=False):
 
 def evaluate_declared_capability(service_request, capability, context):
     """
-    Revalidate actual declarations. Distance remains a generation-time check.
+    Revalidate declared compatibility, including geography and current approval.
+
+    Emergency-specific garage response is outside this prototype; keep
+    authoritative severity and warnings unchanged without issuing unsafe offers.
     """
     provider = capability.provider_profile
 
     if (
-        not capability.is_active
+        context["emergency"]
+        or provider.provider_type != ProviderProfile.ProviderType.GARAGE
+        or not business_details_complete(provider)
+        or not supports_vehicle_make(capability, service_request.vehicle.make)
+        or not capability.is_active
         or capability.issue_category_id != service_request.issue_category_id
         or capability.vehicle_type != context["vehicle_type"]
         or not provider.is_active
@@ -87,7 +96,6 @@ def evaluate_declared_capability(service_request, capability, context):
             capability.fault_area_id is not None
             and capability.fault_area.issue_category_id != capability.issue_category_id
         )
-        or (context["emergency"] and not capability.can_handle_emergency)
     ):
         return None
 
@@ -216,6 +224,7 @@ def generate_provider_matches(service_request):
             is_active=True,
             issue_category=service_request.issue_category,
             vehicle_type=context["vehicle_type"],
+            provider_profile__provider_type=ProviderProfile.ProviderType.GARAGE,
             provider_profile__is_active=True,
             provider_profile__is_verified=True,
             provider_profile__is_available=True,
@@ -228,7 +237,7 @@ def generate_provider_matches(service_request):
     )
 
     if context["emergency"]:
-        capabilities = capabilities.filter(can_handle_emergency=True)
+        capabilities = capabilities.none()
 
     best_candidate_by_provider = {}
 

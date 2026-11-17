@@ -48,7 +48,8 @@ class _ObsoletePhotoWork implements Exception {
   const _ObsoletePhotoWork();
 }
 
-class _ProfileScreenState extends State<ProfileScreen> {
+class _ProfileScreenState extends State<ProfileScreen>
+    with WidgetsBindingObserver {
   SessionController? _session;
   ProfileImagePicker? _picker;
   ProfileImageLoader? _loader;
@@ -76,6 +77,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   bool _closed = false;
   bool _syncScheduled = false;
+  bool _profileReadScheduled = false;
+  bool _appInForeground = true;
   bool _avatarLoading = false;
   bool _recoveryRequired = false;
   bool _needsReload = false;
@@ -120,6 +123,45 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appInForeground = state == AppLifecycleState.resumed;
+    if (_appInForeground) {
+      _scheduleAutomaticProfileRead();
+    }
+  }
+
+  // The Profile tab is short-lived and disposed when the user leaves it.
+  // Refresh once on entry or app resume; never poll continuously, interrupt
+  // an unsaved draft, or automatically reconcile an uncertain photo write.
+  void _scheduleAutomaticProfileRead() {
+    if (_closed || !mounted || _profileReadScheduled) {
+      return;
+    }
+
+    _profileReadScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _profileReadScheduled = false;
+      if (!_current ||
+          !_appInForeground ||
+          !_idle ||
+          _mustReload ||
+          _draft != null ||
+          _removalRevision != null ||
+          _recoveryRequired ||
+          !_session!.canReloadProfile) {
+        return;
+      }
+      unawaited(_reloadProfile(automatic: true));
+    });
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
 
@@ -135,6 +177,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     _session!.addListener(_onSessionChanged);
     _schedulePhotoSync();
+    _scheduleAutomaticProfileRead();
   }
 
   @override
@@ -144,6 +187,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (!identical(oldWidget.scope, widget.scope)) {
       _invalidateLocalWork();
       _schedulePhotoSync();
+      _scheduleAutomaticProfileRead();
     }
   }
 
@@ -538,12 +582,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
             'no larger than approximately 5 MB.',
       401 =>
         'The photo action was not authorized and was not retried. '
-            'Refresh your profile before trying again.',
+            'Use Check saved profile before trying again.',
       403 => 'You do not have permission to change this photo.',
-      429 => 'Too many requests. Wait, then refresh your profile.',
+      429 => 'Too many requests. Wait, then check your saved profile.',
       _ =>
         'The photo change was not confirmed. '
-            'Refresh your profile before making another change.',
+            'Use Check saved profile before making another change.',
     };
   }
 
@@ -588,7 +632,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (_owns(work)) {
         _needsReload = true;
         _error =
-            'The photo change was not confirmed. Refresh your profile '
+            'The photo change was not confirmed. Check your saved profile '
             'before trying again.';
       }
     } finally {
@@ -653,7 +697,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (_owns(work)) {
         _needsReload = true;
         _error =
-            'Removal was not confirmed. Refresh your profile '
+            'Removal was not confirmed. Check your saved profile '
             'before trying again.';
       }
     } finally {
@@ -661,19 +705,32 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
-  Future<void> _reloadProfile() async {
+  Future<void> _reloadProfile({bool automatic = false}) async {
     if (!_idle || !_session!.canReloadProfile) {
       return;
     }
 
-    final work = _beginAction('Refreshing profile…');
+    // Automatic reads must never discard user work, clear an uncertain-write
+    // gate, or interfere with native image-picker recovery.
+    if (automatic &&
+        (!_appInForeground ||
+            _mustReload ||
+            _draft != null ||
+            _removalRevision != null ||
+            _recoveryRequired)) {
+      return;
+    }
+
+    final work = _beginAction('Checking saved profile…');
     if (work == null) {
       return;
     }
 
-    // This explicit action discards an unconfirmed draft before reading
-    // the authoritative account. It never repeats a mutation.
-    _clearDraft();
+    // Only an explicit user-initiated recovery check may discard an
+    // unconfirmed draft. Reads never repeat an upload or removal request.
+    if (!automatic) {
+      _clearDraft();
+    }
 
     try {
       final accepted = await _session!.reloadProfile(scope: work.scope);
@@ -681,19 +738,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
       if (accepted) {
         _needsReload = false;
-        _showTemporaryMessage('Profile refreshed successfully.');
+        if (!automatic) {
+          _showTemporaryMessage('Saved profile checked successfully.');
+        }
       } else {
         _needsReload = true;
         _error =
             _session!.profileReloadError?.userMessage ??
-            'Your profile could not be refreshed. Please try again.';
+            'Your profile could not be checked. '
+                'Check your connection and try again.';
       }
     } on _ObsoletePhotoWork {
       // Reload may legitimately change the accepted role and scope.
     } catch (_) {
       if (_owns(work)) {
         _needsReload = true;
-        _error = 'Your profile could not be refreshed safely. Please retry.';
+        _error = 'Your profile could not be checked safely. Please retry.';
       }
     } finally {
       _endAction(work);
@@ -933,8 +993,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (_mustReload) ...[
         const SizedBox(height: 12),
         const Text(
-          'Refresh profile checks what the server saved and discards '
-          'any unsaved preview. No photo change will be retried automatically.',
+          'The latest saved profile could not be verified. Use Check saved '
+          'profile before making another photo change. This discards any '
+          'unsaved preview; it never repeats an upload or removal.',
         ),
       ],
       const SizedBox(height: 20),
@@ -1021,18 +1082,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   'profile_retry_avatar_button',
                   _idle ? _retryAvatar : null,
                 ),
-              Tooltip(
-                message: 'Refresh profile information',
-                child: _button(
-                  'Refresh',
-                  'profile_refresh_button',
-                  _idle &&
-                          session.canReloadProfile &&
-                          (!hasDraft || _mustReload)
-                      ? () => unawaited(_reloadProfile())
-                      : null,
+              // The normal Refresh button is replaced with a read-only
+              // automatic check on entry/resume. Keep explicit reconciliation
+              // available only when a previous result could not be confirmed.
+              if (_mustReload)
+                Tooltip(
+                  message: 'Verify the latest saved profile on the server',
+                  child: _button(
+                    'Check saved profile',
+                    'profile_check_server_state_button',
+                    _idle && session.canReloadProfile
+                        ? () => unawaited(_reloadProfile())
+                        : null,
+                  ),
                 ),
-              ),
             ];
 
             final scaledTextSize = MediaQuery.textScalerOf(context).scale(16);
@@ -1170,6 +1233,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   void dispose() {
     _closed = true;
+    WidgetsBinding.instance.removeObserver(this);
     _session?.removeListener(_onSessionChanged);
 
     _invalidateLocalWork();

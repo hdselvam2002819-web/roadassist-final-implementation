@@ -165,7 +165,10 @@ class AcceptedProviderSummarySerializer(serializers.ModelSerializer):
             "provider_type",
             "provider_type_display",
             "contact_number",
+            "address",
             "city_or_area",
+            "latitude",
+            "longitude",
             "description",
             "profile_image",
         )
@@ -181,7 +184,15 @@ class SafeActorSummarySerializer(serializers.Serializer):
 class DriverContactSummarySerializer(serializers.Serializer):
     id = serializers.IntegerField(read_only=True)
     username = serializers.CharField(read_only=True)
+    display_name = serializers.SerializerMethodField()
     phone_number = serializers.CharField(read_only=True)
+    # This serializer is used for accepted/assigned garage jobs only.
+    # Incoming offers intentionally use a different serializer and do not
+    # disclose the Driver's account or photo before acceptance.
+    profile_image = serializers.ImageField(read_only=True, use_url=True)
+
+    def get_display_name(self, obj):
+        return obj.get_full_name().strip() or obj.username
 
 
 class RequestStatusHistorySerializer(serializers.ModelSerializer):
@@ -232,6 +243,17 @@ class ServiceRequestSerializer(serializers.ModelSerializer):
         read_only=True,
     )
     payment_eligible = serializers.SerializerMethodField()
+    final_service_charge = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        allow_null=True,
+        read_only=True,
+        coerce_to_string=True,
+    )
+    service_charge_currency = serializers.CharField(
+        read_only=True,
+        allow_null=True,
+    )
 
     class Meta:
         model = ServiceRequest
@@ -256,6 +278,10 @@ class ServiceRequestSerializer(serializers.ModelSerializer):
             "status_display",
             "accepted_provider",
             "payment_eligible",
+            "final_service_charge",
+            "service_charge_currency",
+            "service_charge_revision",
+            "work_summary",
             "requested_at",
             "accepted_at",
             "completed_at",
@@ -301,6 +327,7 @@ class ProviderIncomingServiceRequestSerializer(serializers.ModelSerializer):
             "possible_fault_area",
             "possible_fault_area_name",
             "breakdown_address",
+            "breakdown_place_label",
             "breakdown_latitude",
             "breakdown_longitude",
             "urgency_level",
@@ -361,6 +388,17 @@ class ProviderAssignedServiceRequestSerializer(serializers.ModelSerializer):
         read_only=True,
     )
     payment_eligible = serializers.SerializerMethodField()
+    final_service_charge = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        allow_null=True,
+        read_only=True,
+        coerce_to_string=True,
+    )
+    service_charge_currency = serializers.CharField(
+        read_only=True,
+        allow_null=True,
+    )
 
     class Meta:
         model = ServiceRequest
@@ -374,6 +412,7 @@ class ProviderAssignedServiceRequestSerializer(serializers.ModelSerializer):
             "possible_fault_area",
             "possible_fault_area_name",
             "breakdown_address",
+            "breakdown_place_label",
             "breakdown_latitude",
             "breakdown_longitude",
             "urgency_level",
@@ -385,6 +424,10 @@ class ProviderAssignedServiceRequestSerializer(serializers.ModelSerializer):
             "status",
             "status_display",
             "payment_eligible",
+            "final_service_charge",
+            "service_charge_currency",
+            "service_charge_revision",
+            "work_summary",
             "requested_at",
             "accepted_at",
             "completed_at",
@@ -403,18 +446,9 @@ class ProviderAssignedServiceRequestSerializer(serializers.ModelSerializer):
 class ProviderStatusUpdateSerializer(serializers.Serializer):
     status = serializers.ChoiceField(
         choices=(
-            (
-                ServiceRequest.Status.ON_THE_WAY,
-                "On the way",
-            ),
-            (
-                ServiceRequest.Status.ARRIVED,
-                "Arrived",
-            ),
-            (
-                ServiceRequest.Status.IN_PROGRESS,
-                "In progress",
-            ),
+            (ServiceRequest.Status.ON_THE_WAY, "On the way"),
+            (ServiceRequest.Status.ARRIVED, "Arrived"),
+            (ServiceRequest.Status.IN_PROGRESS, "In progress"),
             (
                 ServiceRequest.Status.AWAITING_DRIVER_CONFIRMATION,
                 "Awaiting driver confirmation",
@@ -426,3 +460,151 @@ class ProviderStatusUpdateSerializer(serializers.Serializer):
         allow_blank=True,
         trim_whitespace=True,
     )
+    final_service_charge = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+    )
+    work_summary = serializers.CharField(
+        required=False,
+        allow_blank=False,
+        max_length=2000,
+        trim_whitespace=True,
+    )
+
+    def to_internal_value(self, data):
+        if not isinstance(data, Mapping):
+            raise serializers.ValidationError({"detail": "Supply an object."})
+        if any(key not in self.fields for key in data):
+            raise serializers.ValidationError(
+                {"detail": "Unsupported status-update fields were supplied."}
+            )
+        if "final_service_charge" in data and not isinstance(
+            data["final_service_charge"], str
+        ):
+            raise serializers.ValidationError(
+                {"final_service_charge": "Supply the LKR amount as a decimal string."}
+            )
+        return super().to_internal_value(data)
+
+    def validate(self, attrs):
+        finishing = (
+            attrs["status"] == ServiceRequest.Status.AWAITING_DRIVER_CONFIRMATION
+        )
+        if finishing:
+            errors = {}
+            if "final_service_charge" not in attrs:
+                errors["final_service_charge"] = (
+                    "Enter the final service charge in LKR."
+                )
+            if "work_summary" not in attrs:
+                errors["work_summary"] = "Describe the work completed."
+            if errors:
+                raise serializers.ValidationError(errors)
+        elif "final_service_charge" in attrs or "work_summary" in attrs:
+            raise serializers.ValidationError(
+                {
+                    "detail": (
+                        "Final charge and work summary are accepted only "
+                        "when marking work finished."
+                    )
+                }
+            )
+        return attrs
+
+
+class DriverCompletionConfirmationSerializer(serializers.Serializer):
+    reviewed_service_charge = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+    )
+    reviewed_service_charge_revision = serializers.IntegerField(
+        min_value=1,
+        max_value=2147483647,
+        required=False,
+    )
+
+    def to_internal_value(self, data):
+        if not isinstance(data, Mapping):
+            raise serializers.ValidationError({"detail": "Supply an object."})
+        if any(key not in self.fields for key in data):
+            raise serializers.ValidationError(
+                {"detail": "Unsupported completion fields were supplied."}
+            )
+        if "reviewed_service_charge" in data and not isinstance(
+            data["reviewed_service_charge"], str
+        ):
+            raise serializers.ValidationError(
+                {
+                    "reviewed_service_charge": (
+                        "Supply the reviewed LKR amount as a decimal string."
+                    )
+                }
+            )
+        if (
+            "reviewed_service_charge_revision" in data
+            and type(data["reviewed_service_charge_revision"]) is not int
+        ):
+            raise serializers.ValidationError(
+                {
+                    "reviewed_service_charge_revision": (
+                        "Supply an integer charge revision."
+                    )
+                }
+            )
+        return super().to_internal_value(data)
+
+    def validate(self, attrs):
+        has_amount = "reviewed_service_charge" in attrs
+        has_revision = "reviewed_service_charge_revision" in attrs
+        if has_amount != has_revision:
+            raise serializers.ValidationError(
+                {"detail": "Supply both the reviewed charge and its revision."}
+            )
+        return attrs
+
+
+class ProviderChargeCorrectionSerializer(serializers.Serializer):
+    expected_charge_revision = serializers.IntegerField(
+        min_value=1,
+        max_value=2147483647,
+    )
+    final_service_charge = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+    )
+    reason = serializers.CharField(
+        allow_blank=False,
+        max_length=500,
+        trim_whitespace=True,
+    )
+
+    def to_internal_value(self, data):
+        if not isinstance(data, Mapping):
+            raise serializers.ValidationError({"detail": "Supply an object."})
+        if any(key not in self.fields for key in data):
+            raise serializers.ValidationError(
+                {"detail": "Unsupported charge-correction fields were supplied."}
+            )
+        if (
+            "expected_charge_revision" in data
+            and type(data["expected_charge_revision"]) is not int
+        ):
+            raise serializers.ValidationError(
+                {"expected_charge_revision": "Supply an integer charge revision."}
+            )
+        if "final_service_charge" in data and not isinstance(
+            data["final_service_charge"], str
+        ):
+            raise serializers.ValidationError(
+                {"final_service_charge": "Supply the LKR amount as a decimal string."}
+            )
+        if "reason" in data and not isinstance(data["reason"], str):
+            raise serializers.ValidationError(
+                {"reason": "Supply a correction reason as text."}
+            )
+        return super().to_internal_value(data)
