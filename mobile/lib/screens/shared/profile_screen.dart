@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'account_editing_screen.dart';
 import '../../services/profile_image_decoder.dart';
 import '../../services/profile_image_loader.dart';
 import '../../services/profile_image_picker.dart';
@@ -1119,6 +1120,30 @@ class _ProfileScreenState extends State<ProfileScreen>
     ]);
   }
 
+  Future<void> _openAccountEditing() async {
+    if (!_idle ||
+        _mustReload ||
+        _draft != null ||
+        _removalRevision != null ||
+        _recoveryRequired) {
+      return;
+    }
+
+    final outcome = await Navigator.of(context).push<AccountEditingOutcome>(
+      MaterialPageRoute<AccountEditingOutcome>(
+        builder: (_) => AccountEditingScreen(scope: widget.scope),
+      ),
+    );
+    if (!_current) return;
+
+    // The editor returns success only after the controller has accepted
+    // updated account data. Show feedback on the destination Profile route.
+    if (outcome == AccountEditingOutcome.detailsSaved) {
+      _showTemporaryMessage('Account details updated successfully.');
+    }
+    _scheduleAutomaticProfileRead();
+  }
+
   Widget _detail(BuildContext context, String label, String value, String id) {
     final theme = Theme.of(context);
     final trimmed = value.trim();
@@ -1219,11 +1244,17 @@ class _ProfileScreenState extends State<ProfileScreen>
             ),
           ]),
           const SizedBox(height: 20),
-          Text(
-            'These details are read-only. '
-            'Account editing is not available in the app yet.',
-            key: const Key('profile_read_only_notice'),
-            style: theme.textTheme.bodyMedium,
+          _button(
+            'Edit account details / Change email',
+            'profile_edit_account_button',
+            _idle &&
+                    !_mustReload &&
+                    _draft == null &&
+                    _removalRevision == null &&
+                    !_recoveryRequired
+                ? () => unawaited(_openAccountEditing())
+                : null,
+            primary: true,
           ),
         ],
       ),

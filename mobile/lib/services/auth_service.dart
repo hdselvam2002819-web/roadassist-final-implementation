@@ -13,6 +13,35 @@ class SessionIdentityMismatchException implements Exception {
       'The renewed session does not match the signed-in account.';
 }
 
+/// The editable account details returned by /api/auth/account-details/.
+/// Email, role and verification status remain outside ordinary editing.
+class EditableAccountDetails {
+  const EditableAccountDetails({
+    required this.username,
+    required this.phoneNumber,
+  });
+
+  final String username;
+  final String phoneNumber;
+
+  factory EditableAccountDetails.fromData(dynamic data) {
+    if (data is! Map ||
+        data['username'] is! String ||
+        data['phone_number'] is! String ||
+        (data['username'] as String).trim().isEmpty ||
+        (data['phone_number'] as String).trim().isEmpty) {
+      throw const ApiException(
+        'The server returned incomplete account details. Please try again.',
+      );
+    }
+
+    return EditableAccountDetails(
+      username: data['username'] as String,
+      phoneNumber: data['phone_number'] as String,
+    );
+  }
+}
+
 class PasswordResetResult {
   const PasswordResetResult({
     required this.message,
@@ -67,6 +96,73 @@ class AuthService {
   }
 
   final ApiClient _apiClient;
+
+  // Authenticated endpoints. None of these mutations may be auto-retried.
+  static const _accountDetailsEndpoint = '/api/auth/account-details/';
+  static const _emailChangeRequestEndpoint = '/api/auth/email-change/request/';
+  static const _emailChangeConfirmEndpoint = '/api/auth/email-change/confirm/';
+
+  /// Read the authoritative username and phone number.
+  Future<EditableAccountDetails> getEditableAccountDetails() async {
+    // /me/ is already eligible for guarded read-only token renewal.
+    await getCurrentUser();
+    final response = await _apiClient.get(_accountDetailsEndpoint);
+    if (response.statusCode != 200) {
+      throw const ApiException('Account details could not be loaded.');
+    }
+    return EditableAccountDetails.fromData(response.data);
+  }
+
+  /// A one-shot PATCH; a failed or uncertain response is not retried here.
+  Future<EditableAccountDetails> updateEditableAccountDetails({
+    required String username,
+    required String phoneNumber,
+  }) async {
+    final response = await _apiClient.patch(
+      _accountDetailsEndpoint,
+      data: {'username': username.trim(), 'phone_number': phoneNumber.trim()},
+    );
+    if (response.statusCode != 200 ||
+        response.data is! Map ||
+        (response.data as Map)['details'] is! Map) {
+      throw const ApiException(
+        'The account update could not be confirmed. Check saved details.',
+      );
+    }
+    return EditableAccountDetails.fromData((response.data as Map)['details']);
+  }
+
+  /// For already-verified accounts only; the server rechecks the password.
+  Future<String> requestVerifiedEmailChange({
+    required String newEmail,
+    required String currentPassword,
+  }) async {
+    final response = await _apiClient.post(
+      _emailChangeRequestEndpoint,
+      data: {'new_email': newEmail.trim(), 'current_password': currentPassword},
+    );
+    if (response.statusCode != 200) {
+      throw const ApiException('The verification request was not confirmed.');
+    }
+    return _messageFromResponse(response.data);
+  }
+
+  /// A successful confirmation changes the account email at the server.
+  /// The caller must then use SessionController.logout() and reauthenticate.
+  Future<String> confirmVerifiedEmailChange({required String code}) async {
+    final response = await _apiClient.post(
+      _emailChangeConfirmEndpoint,
+      data: {'code': code.trim()},
+    );
+    if (response.statusCode != 200 ||
+        response.data is! Map ||
+        (response.data as Map)['sign_in_again'] != true) {
+      throw const ApiException(
+        'The email change could not be confirmed. Check your account before retrying.',
+      );
+    }
+    return _messageFromResponse(response.data);
+  }
 
   SessionTokenCoordinator get sessionTokens => _apiClient.sessionTokens;
 
