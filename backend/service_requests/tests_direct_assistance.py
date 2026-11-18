@@ -86,10 +86,7 @@ class SkippedAssistanceWorkflowTests(APITestCase):
             incoming_request["issue_report"]["description"], report.description
         )
         self.assertIsNone(incoming_request["possible_fault_area"])
-        self.assertEqual(
-            incoming_request["driver_notes"],
-            "Please bring general assessment equipment.",
-        )
+        self.assertNotIn("driver_notes", incoming_request)
 
         accepted = self.client.post(
             reverse(

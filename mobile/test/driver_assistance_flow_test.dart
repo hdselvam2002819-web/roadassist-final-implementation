@@ -34,6 +34,10 @@ class _Service extends AssistanceService {
   bool uncertain = false;
 
   @override
+  Future<AssistanceEligibility> checkEligibility() async =>
+      AssistanceEligibility.eligible;
+
+  @override
   Future<void> checkSubmissionSession() async {}
 
   @override
@@ -90,9 +94,14 @@ class _Harness {
   int backToReport = 0;
   int backHome = 0;
   int requestOpens = 0;
+  int newReports = 0;
   bool current = true;
 
-  Future<void> mount(WidgetTester tester, {int? savedReportId}) async {
+  Future<void> mount(
+    WidgetTester tester, {
+    int? savedReportId,
+    bool visible = true,
+  }) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -110,7 +119,9 @@ class _Harness {
               onReturnToReport: () => backToReport++,
               onReturnHome: () => backHome++,
               onOpenMyRequests: () => requestOpens++,
+              onStartNewReport: () => newReports++,
               knownIssueReportId: savedReportId,
+              visible: visible,
               tileLayerOverride: const ColoredBox(color: Color(0xFFEEEEEE)),
             ),
           ),
@@ -263,5 +274,19 @@ void main() {
     await _tap(tester, 'assistance_check_requests');
     expect(h.service.lookups, 1);
     expect(h.service.attempts, hasLength(1));
+  });
+  testWidgets('Confirmed flow checks eligibility when reopened from Home', (
+    tester,
+  ) async {
+    final h = _Harness();
+    await h.mount(tester);
+    await h.prepare(tester);
+    await _tap(tester, 'assistance_send_request');
+    expect(find.byKey(const Key('assistance_start_new_report')), findsNothing);
+    await h.mount(tester, visible: false);
+    await h.mount(tester, visible: true);
+    expect(h.newReports, 1);
+    expect(h.service.attempts, hasLength(1));
+    expect(h.service.skipDrafts, hasLength(1));
   });
 }

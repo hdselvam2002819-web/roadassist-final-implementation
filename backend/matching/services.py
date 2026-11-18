@@ -1,8 +1,11 @@
+from datetime import timedelta
 from decimal import Decimal
 from math import asin, cos, isfinite, radians, sin, sqrt
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Count, Max
+from django.utils import timezone
 
 from providers.models import ProviderCapability, ProviderProfile
 from providers.services import business_details_complete
@@ -17,6 +20,10 @@ from service_requests.safety import (
 
 EARTH_RADIUS_KM = 6371
 PROXIMITY_REFERENCE_KM = 15.0
+
+MAX_OFFERS_PER_PROVIDER = 2
+OFFER_RESPONSE_WINDOW = timedelta(minutes=5)
+MATCH_RETRY_COOLDOWN = timedelta(seconds=60)
 
 
 def calculate_distance_km(
@@ -95,6 +102,19 @@ def evaluate_declared_capability(service_request, capability, context):
         or (
             capability.fault_area_id is not None
             and capability.fault_area.issue_category_id != capability.issue_category_id
+        )
+    ):
+        return None
+
+    if not context["legacy"] and (
+        not service_request.issue_category.is_active
+        or (
+            service_request.possible_fault_area_id is not None
+            and not service_request.possible_fault_area.is_active
+        )
+        or not capability.issue_category.is_active
+        or (
+            capability.fault_area_id is not None and not capability.fault_area.is_active
         )
     ):
         return None
@@ -192,14 +212,8 @@ def build_match_reason(
     )
 
 
-@transaction.atomic
-def generate_provider_matches(service_request):
-    """
-    Generate, rank, and save eligible providers for one ServiceRequest.
-
-    Previous calculated matches for this request are replaced safely.
-    The ServiceRequest status and accepted provider are not changed.
-    """
+def rank_provider_candidates(service_request, *, excluded_provider_ids=()):
+    """Calculate eligible ranked candidates without changing stored offers."""
     if not service_request.pk:
         raise ValidationError("The ServiceRequest must be saved before matching.")
 
@@ -233,6 +247,7 @@ def generate_provider_matches(service_request):
             provider_profile__user__is_active=True,
             provider_profile__user__role="provider",
         )
+        .exclude(provider_profile_id__in=excluded_provider_ids)
         .order_by("provider_profile_id", "id")
     )
 
@@ -312,7 +327,7 @@ def generate_provider_matches(service_request):
         if new_sort_value > current_sort_value:
             best_candidate_by_provider[provider.id] = candidate
 
-    ranked_candidates = sorted(
+    return sorted(
         best_candidate_by_provider.values(),
         key=lambda candidate: (
             -candidate["match_score"],
@@ -321,22 +336,111 @@ def generate_provider_matches(service_request):
         ),
     )
 
-    ProviderMatch.objects.filter(service_request=service_request).delete()
 
-    matches_to_create = []
+def provider_offer_counts(service_request):
+    """Count every historical offer, regardless of response status."""
+    return dict(
+        ProviderMatch.objects.filter(service_request=service_request)
+        .order_by()
+        .values("provider_profile_id")
+        .annotate(total=Count("pk"))
+        .values_list("provider_profile_id", "total")
+    )
 
-    for rank, candidate in enumerate(ranked_candidates, start=1):
-        provider_match = ProviderMatch(
+
+@transaction.atomic
+def append_provider_matches(service_request, *, now=None):
+    """
+    Append one matching round without deleting historical offers.
+
+    Database constraints independently enforce the two-offer limit
+    and prevent duplicate offers within a matching round.
+    """
+    if (
+        not service_request.pk
+        or service_request.accepted_provider_id is not None
+        or service_request.status != service_request.Status.REQUESTED
+    ):
+        raise ValidationError("This request is unavailable for a new search.")
+
+    existing = ProviderMatch.objects.filter(service_request=service_request)
+
+    if existing.filter(matching_round=service_request.matching_revision).exists():
+        raise ValidationError("This search round already contains offers.")
+
+    counts = provider_offer_counts(service_request)
+
+    exhausted = [
+        provider_id
+        for provider_id, total in counts.items()
+        if total >= MAX_OFFERS_PER_PROVIDER
+    ]
+
+    candidates = rank_provider_candidates(
+        service_request,
+        excluded_provider_ids=exhausted,
+    )
+
+    start_rank = (existing.aggregate(value=Max("rank"))["value"] or 0) + 1
+
+    now = now or timezone.now()
+
+    deadline = (
+        now + OFFER_RESPONSE_WINDOW
+        if service_request.assistance_type is not None
+        else None
+    )
+
+    rows = []
+
+    for rank, candidate in enumerate(
+        candidates,
+        start=start_rank,
+    ):
+        provider = candidate["provider_profile"]
+
+        number = counts.get(provider.pk, 0) + 1
+
+        if number > MAX_OFFERS_PER_PROVIDER:
+            continue
+
+        row = ProviderMatch(
             service_request=service_request,
-            provider_profile=candidate["provider_profile"],
+            provider_profile=provider,
             matched_capability=candidate["matched_capability"],
             distance_km=Decimal(str(candidate["distance_km"])),
             match_score=Decimal(str(candidate["match_score"])),
             rank=rank,
             match_reason=candidate["match_reason"],
+            matching_round=service_request.matching_revision,
+            offer_number=number,
+            expires_at=deadline,
         )
 
-        provider_match.full_clean()
-        matches_to_create.append(provider_match)
+        row.full_clean(
+            validate_unique=False,
+            validate_constraints=False,
+        )
 
-    return ProviderMatch.objects.bulk_create(matches_to_create)
+        rows.append(row)
+
+    return ProviderMatch.objects.bulk_create(rows)
+
+
+@transaction.atomic
+def generate_provider_matches(service_request):
+    """
+    Initial matching only.
+
+    Never delete existing Provider offers or their history.
+    Existing requests must use the guarded retry service.
+    """
+    if not service_request.pk:
+        raise ValidationError("The ServiceRequest must be saved before matching.")
+
+    if ProviderMatch.objects.filter(service_request=service_request).exists():
+        raise ValidationError(
+            "Existing offer history requires the guarded retry service."
+        )
+
+    return append_provider_matches(service_request)

@@ -910,8 +910,14 @@ class ProviderWorkflowChargeTests(APITestCase):
         pending = self._rows(incoming)[0]["service_request"]
         self.assertNotIn("driver", pending)
         self.assertNotIn("phone_number", pending)
-        self.assertEqual(pending["breakdown_place_label"], "Fictional selected place")
-
+        for field in (
+            "breakdown_place_label",
+            "breakdown_address",
+            "breakdown_latitude",
+            "breakdown_longitude",
+            "driver_notes",
+        ):
+            self.assertNotIn(field, pending)
         response = self._accept(provider, match)
         self.assertEqual(response.status_code, 200, response.data)
         assigned = response.data["service_request"]

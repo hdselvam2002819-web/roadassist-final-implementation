@@ -14,6 +14,7 @@ class ProviderMatch(models.Model):
         ACCEPTED = 'accepted', 'Accepted'
         REJECTED = 'rejected', 'Rejected'
         CLOSED = 'closed', 'Closed'
+        EXPIRED = 'expired', 'Expired'
 
     service_request = models.ForeignKey(
         ServiceRequest,
@@ -56,6 +57,21 @@ class ProviderMatch(models.Model):
         blank=True,
         null=True,
     )
+    matching_round = models.PositiveIntegerField(
+        default=1,
+        validators=[MinValueValidator(1)],
+    )
+
+    offer_number = models.PositiveSmallIntegerField(
+        default=1,
+        validators=[MinValueValidator(1), MaxValueValidator(2)],
+    )
+
+    expires_at = models.DateTimeField(
+        blank=True,
+        null=True,
+        default=None,
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -64,12 +80,28 @@ class ProviderMatch(models.Model):
         ordering = ['service_request', 'rank']
         constraints = [
             models.UniqueConstraint(
-                fields=['service_request', 'provider_profile'],
-                name='unique_provider_match_per_request',
-            ),
-            models.UniqueConstraint(
                 fields=['service_request', 'rank'],
                 name='unique_rank_per_request',
+            ),
+            models.UniqueConstraint(
+                fields=[
+                    'service_request',
+                    'provider_profile',
+                    'matching_round',
+                ],
+                name='unique_provider_match_round',
+            ),
+            models.UniqueConstraint(
+                fields=[
+                    'service_request',
+                    'provider_profile',
+                    'offer_number',
+                ],
+                name='unique_provider_offer_number',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(offer_number__in=[1, 2]),
+                name='provider_offer_number_valid',
             ),
         ]
 

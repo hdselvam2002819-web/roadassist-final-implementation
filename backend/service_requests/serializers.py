@@ -7,6 +7,7 @@ from providers.models import ProviderProfile
 from vehicles.models import Vehicle
 
 from matching.models import ProviderMatch
+from matching.offer_policy import matching_state
 
 from .models import (
     RequestStatusHistory,
@@ -17,6 +18,22 @@ from .models import (
 from collections.abc import Mapping
 
 from .safety import AssistanceType
+
+
+class MatchingRetrySerializer(serializers.Serializer):
+    expected_revision = serializers.IntegerField(min_value=1)
+
+    def to_internal_value(self, data):
+        if (
+            not isinstance(data, Mapping)
+            or set(data) != {"expected_revision"}
+            or type(data.get("expected_revision")) is not int
+        ):
+            raise serializers.ValidationError(
+                {"detail": ("Supply only an integer expected_revision.")}
+            )
+
+        return super().to_internal_value(data)
 
 
 class ServiceRequestCreateSerializer(serializers.Serializer):
@@ -129,6 +146,48 @@ class VehicleSummarySerializer(serializers.ModelSerializer):
 
 
 class IssueReportSummarySerializer(serializers.ModelSerializer):
+    """Provider-safe read-only view of the SAVED preliminary evaluation."""
+
+    assessment_mode = serializers.SerializerMethodField()
+    preliminary_assessment = serializers.SerializerMethodField()
+
+    @staticmethod
+    def _assessment_mode(obj):
+        snapshot = obj.diagnostic_snapshot
+        if not isinstance(snapshot, dict):
+            return "unrecorded"
+
+        if (
+            snapshot.get("snapshot_schema_version") != 1
+            or snapshot.get("request_format_version") != 1
+        ):
+            return "unrecorded"
+
+        if snapshot.get("troubleshooting_mode") == "skipped":
+            return "skipped"
+
+        primary = snapshot.get("primary_decision")
+        outcome = primary.get("outcome") if isinstance(primary, dict) else None
+        questionnaire_version = snapshot.get("questionnaire_version")
+        if (
+            isinstance(questionnaire_version, str)
+            and questionnaire_version.strip()
+            and isinstance(snapshot.get("answers"), dict)
+            and isinstance(outcome, str)
+            and outcome.strip()
+        ):
+            return "structured"
+
+        return "unrecorded"
+
+    def get_assessment_mode(self, obj):
+        return self._assessment_mode(obj)
+
+    def get_preliminary_assessment(self, obj):
+        if self._assessment_mode(obj) != "structured":
+            return None
+        return obj.diagnostic_snapshot["primary_decision"]["outcome"].strip()
+
     class Meta:
         model = IssueReport
         fields = (
@@ -142,6 +201,8 @@ class IssueReportSummarySerializer(serializers.ModelSerializer):
             "troubleshooting_status",
             "is_resolved",
             "assistance_requested",
+            "assessment_mode",
+            "preliminary_assessment",
         )
         read_only_fields = fields
 
@@ -243,6 +304,7 @@ class ServiceRequestSerializer(serializers.ModelSerializer):
         read_only=True,
     )
     payment_eligible = serializers.SerializerMethodField()
+    matching = serializers.SerializerMethodField()
     final_service_charge = serializers.DecimalField(
         max_digits=10,
         decimal_places=2,
@@ -289,6 +351,7 @@ class ServiceRequestSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
             "status_history",
+            "matching",
         )
         read_only_fields = fields
 
@@ -297,6 +360,9 @@ class ServiceRequestSerializer(serializers.ModelSerializer):
             obj.status == ServiceRequest.Status.COMPLETED
             and obj.accepted_provider_id is not None
         )
+
+    def get_matching(self, obj):
+        return matching_state(obj)
 
 
 class ProviderIncomingServiceRequestSerializer(serializers.ModelSerializer):
@@ -326,15 +392,10 @@ class ProviderIncomingServiceRequestSerializer(serializers.ModelSerializer):
             "issue_category_name",
             "possible_fault_area",
             "possible_fault_area_name",
-            "breakdown_address",
-            "breakdown_place_label",
-            "breakdown_latitude",
-            "breakdown_longitude",
             "urgency_level",
             "assistance_type",
             "capability_scope",
             "urgency_level_display",
-            "driver_notes",
             "status",
             "requested_at",
         )

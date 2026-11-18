@@ -53,6 +53,7 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
   String? _confirmation;
 
   int? _cancelRequestId;
+  int? _retryingRequestId;
   DialogRoute<bool>? _cancelDialog;
 
   final Set<String> _attemptedActions = {};
@@ -344,6 +345,126 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
       }
       if (_current && _cancelRequestId == request.id) {
         setState(() => _cancelRequestId = null);
+      }
+    }
+  }
+
+  Future<void> _retryMatching(DriverRequestInfo request) async {
+    final original = request.matching;
+
+    if (!_current ||
+        _cardInteractionBusy ||
+        _confirmation != null ||
+        !request.canCancel ||
+        original == null ||
+        !original.canRetry) {
+      return;
+    }
+
+    final key = 'retry:${request.id}:${original.revision}';
+    if (_attemptedActions.contains(key)) return;
+
+    setState(() {
+      _performingAction = true;
+      _retryingRequestId = request.id;
+      _feedback = null;
+    });
+
+    widget.onActionBusyChanged(true);
+    var dispatched = false;
+
+    try {
+      if (!_current) return;
+
+      // Verify the latest server state before sending another offer round.
+      final fresh = await widget.service.requestDetail(request.id);
+      if (!_current) return;
+
+      setState(() => _replaceRequest(fresh));
+
+      final latest = fresh.matching;
+      if (!fresh.canCancel ||
+          latest == null ||
+          !latest.canRetry ||
+          latest.revision != original.revision) {
+        setState(() {
+          _feedback =
+              'The request changed. Review its latest provider-search status.';
+        });
+        return;
+      }
+
+      if (!_current) return;
+
+      _attemptedActions.add(key);
+      dispatched = true;
+
+      final updated = await widget.service.retryMatching(
+        request.id,
+        expectedRevision: latest.revision,
+      );
+
+      if (!_current) return;
+
+      setState(() {
+        _replaceRequest(updated);
+        _feedback =
+            'The provider search was recorded. '
+            'Check the current request status below.';
+      });
+    } catch (error) {
+      if (!_current) return;
+
+      if (!dispatched) {
+        setState(() {
+          _feedback =
+              'Could not verify the request. Check the connection and retry.';
+        });
+      } else {
+        try {
+          final latest = await widget.service.requestDetail(request.id);
+          if (!_current) return;
+
+          final advanced = (latest.matching?.revision ?? 0) > original.revision;
+
+          final rejected =
+              error is ApiException &&
+              {400, 401, 403, 404, 409}.contains(error.statusCode);
+
+          setState(() {
+            _replaceRequest(latest);
+
+            if (advanced) {
+              _feedback = 'The latest provider-search status has been loaded.';
+            } else if (rejected) {
+              _attemptedActions.remove(key);
+              _feedback =
+                  'Another search was not started. Review the updated status.';
+            } else {
+              _feedback =
+                  'The search outcome is uncertain. Refresh requests '
+                  'to check it. This attempt will not be sent again '
+                  'from this screen.';
+            }
+          });
+        } catch (_) {
+          if (!_current) return;
+
+          setState(() {
+            _feedback =
+                'The search outcome is uncertain. Refresh requests '
+                'to check it. This attempt will not be sent again '
+                'from this screen.';
+          });
+        }
+      }
+    } finally {
+      if (_current) {
+        setState(() {
+          _performingAction = false;
+          _retryingRequestId = null;
+        });
+        widget.onActionBusyChanged(false);
       }
     }
   }
@@ -697,6 +818,69 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
     );
   }
 
+  Widget _matchingPanel(DriverRequestInfo request) {
+    final matching = request.matching;
+
+    if (!request.canCancel || matching == null) {
+      return const SizedBox.shrink();
+    }
+
+    final busy = _retryingRequestId == request.id;
+    final attempted = _attemptedActions.contains(
+      'retry:${request.id}:${matching.revision}',
+    );
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              matching.heading,
+              key: Key('driver_matching_heading_${request.id}'),
+              style: Theme.of(context).textTheme.titleSmall
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            matching.message,
+            key: Key('driver_matching_message_${request.id}'),
+          ),
+          if (matching.canRetry) ...[
+            const SizedBox(height: 10),
+            FilledButton.icon(
+              key: Key('driver_request_retry_${request.id}'),
+              style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+              onPressed:
+                  _cardInteractionBusy || _confirmation != null || attempted
+                  ? null
+                  : () => unawaited(_retryMatching(request)),
+              icon: busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.refresh),
+              label: Text(busy ? 'Searching…' : 'Submit again'),
+            ),
+          ],
+          if (attempted && !busy) ...[
+            const SizedBox(height: 6),
+            Text(
+              'This attempt has already been sent. Refresh requests '
+              'to check its outcome.',
+              key: Key('driver_request_retry_locked_${request.id}'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _requestCard(DriverRequestInfo request) {
     final theme = Theme.of(context);
     final secondaryColor = theme.colorScheme.onSurfaceVariant;
@@ -771,6 +955,7 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
               _acceptedProviderContact(request)
             else
               const SizedBox(height: 12),
+            _matchingPanel(request),
             _requestActions(request),
             if (_performingAction && _cancelRequestId == request.id)
               const Padding(

@@ -6,45 +6,48 @@ from .models import ProviderMatch
 @admin.register(ProviderMatch)
 class ProviderMatchAdmin(admin.ModelAdmin):
     list_display = (
-        'service_request',
-        'rank',
-        'provider_profile',
-        'matched_capability',
-        'distance_km',
-        'match_score',
-        'response_status',
-        'responded_at',
-        'created_at',
+        "service_request",
+        "rank",
+        "provider_profile",
+        "matched_capability",
+        "distance_km",
+        "match_score",
+        "response_status",
+        "responded_at",
+        "created_at",
     )
     list_filter = (
-        'response_status',
-        'service_request__issue_category',
-        'matched_capability__vehicle_type',
-        'created_at',
+        "response_status",
+        "service_request__issue_category",
+        "matched_capability__vehicle_type",
+        "created_at",
     )
     search_fields = (
-        'provider_profile__business_name',
-        'service_request__vehicle__registration_number',
-        'match_reason',
+        "provider_profile__business_name",
+        "service_request__vehicle__registration_number",
+        "match_reason",
     )
     list_select_related = (
-        'service_request',
-        'provider_profile',
-        'matched_capability',
+        "service_request",
+        "provider_profile",
+        "matched_capability",
     )
     readonly_fields = (
-        'service_request',
-        'provider_profile',
-        'matched_capability',
-        'distance_km',
-        'match_score',
-        'response_status',
-        'responded_at',
-        'rank',
-        'match_reason',
-        'created_at',
+        "service_request",
+        "provider_profile",
+        "matched_capability",
+        "distance_km",
+        "match_score",
+        "response_status",
+        "responded_at",
+        "rank",
+        "match_reason",
+        "matching_round",
+        "offer_number",
+        "expires_at",
+        "created_at",
     )
-    ordering = ('service_request', 'rank')
+    ordering = ("service_request", "rank")
 
     def has_add_permission(self, request):
         return False

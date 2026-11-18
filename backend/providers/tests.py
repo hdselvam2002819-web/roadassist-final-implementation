@@ -6,7 +6,10 @@ from django.urls import reverse
 from rest_framework.test import APITestCase
 
 from diagnostics.models import IssueCategory
-from matching.services import generate_provider_matches
+from matching.services import (
+    generate_provider_matches,
+    rank_provider_candidates,
+)
 from service_requests import tests as fixtures
 from vehicles.makes import canonical_make
 
@@ -388,21 +391,21 @@ class GarageMakeMatchingTests(APITestCase):
         vehicle.make = "  TOYOTA "
         vehicle.save(update_fields=["make"])
         request.refresh_from_db()
-        self.assertEqual(len(generate_provider_matches(request)), 1)
+        self.assertEqual(len(rank_provider_candidates(request)), 1)
 
         capability.supported_makes = ["suzuki"]
         capability.save()
-        self.assertEqual(generate_provider_matches(request), [])
+        self.assertEqual(rank_provider_candidates(request), [])
 
         capability.supported_makes = []
         capability.supports_all_makes = True
         capability.save()
-        self.assertEqual(len(generate_provider_matches(request)), 1)
+        self.assertEqual(len(rank_provider_candidates(request)), 1)
 
         vehicle.make = "Unknown manufacturer"
         vehicle.save(update_fields=["make"])
         request.refresh_from_db()
-        self.assertEqual(generate_provider_matches(request), [])
+        self.assertEqual(rank_provider_candidates(request), [])
 
     def test_unrecorded_brands_do_not_match(self):
         driver, vehicle = fixtures.make_driver_vehicle()
@@ -435,7 +438,7 @@ class GarageMakeMatchingTests(APITestCase):
                 )
                 capability.vehicle_type = "van" if vehicle_type == "car" else "car"
                 capability.save()
-                self.assertEqual(generate_provider_matches(request), [])
+                self.assertEqual(rank_provider_candidates(request), [])
 
     def test_business_type_changes_do_not_turn_historical_non_garages_into_garages(
         self,

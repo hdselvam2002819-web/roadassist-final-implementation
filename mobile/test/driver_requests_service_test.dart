@@ -17,6 +17,7 @@ class _Api extends ApiClient {
 
   final reads = <String>[];
   final posts = <String>[];
+  final postBodies = <Object?>[];
   Future<Response<dynamic>> Function(String path)? onGet;
   Future<Response<dynamic>> Function(String path)? onPost;
 
@@ -32,7 +33,12 @@ class _Api extends ApiClient {
   @override
   Future<Response<dynamic>> post(String path, {Object? data}) {
     posts.add(path);
-    expect(data, isNull);
+    postBodies.add(data);
+
+    if (!path.endsWith('/retry-matching/')) {
+      expect(data, isNull);
+    }
+
     return onPost!(path);
   }
 }
@@ -383,5 +389,79 @@ void main() {
 
     expect(api.posts, ['/api/service-requests/28/cancel/']);
     expect(api.reads, isEmpty);
+  });
+
+  test('Retry sends one revision-bound POST for the same request', () async {
+    final api = _Api();
+
+    final row = _row()
+      ..['matching'] = {
+        'state': 'waiting',
+        'pending_count': 1,
+        'can_retry': false,
+        'revision': 2,
+        'retry_after_seconds': 0,
+        'reason': 'pending',
+      };
+
+    api.onPost = (_) async =>
+        _response(200, {'match_count': 1, 'service_request': row});
+
+    final updated = await DriverRequestsService(api)
+        .retryMatching(28, expectedRevision: 1);
+
+    expect(updated.id, 28);
+    expect(updated.matching!.revision, 2);
+    expect(updated.matching!.state, 'waiting');
+
+    expect(api.posts, ['/api/service-requests/28/retry-matching/']);
+    expect(api.postBodies, [
+      {'expected_revision': 1},
+    ]);
+  });
+
+  test('Malformed matching metadata never grants retry permission', () {
+    expect(
+      () => DriverMatchingInfo.fromJson({
+        'state': 'waiting',
+        'pending_count': 1,
+        'can_retry': true,
+        'revision': 1,
+        'retry_after_seconds': 0,
+        'reason': 'ready',
+      }),
+      throwsA(isA<ApiException>()),
+    );
+  });
+
+  test('Two-offer limit keeps retry unavailable', () {
+    final matching = DriverMatchingInfo.fromJson({
+      'state': 'declined',
+      'pending_count': 0,
+      'can_retry': false,
+      'revision': 2,
+      'retry_after_seconds': 0,
+      'reason': 'offer_limit',
+    });
+
+    expect(matching.canRetry, isFalse);
+    expect(matching.reason, 'offer_limit');
+    expect(matching.message, contains('No suitable providers'));
+    expect(matching.message, isNot(contains('two-offer')));
+  });
+  test('Retry history simplifies internal matching policy only', () {
+    const audit =
+        'Provider search round 2 started. 0 offer(s) expired; '
+        '0 unavailable offer(s) closed. '
+        'Each Provider may receive at most two offers for this request.';
+    expect(
+      driverRequestHistoryNote('requested', audit),
+      'You asked RoadAssist to find an available provider again.',
+    );
+    const correction = 'Final service charge corrected: fictional reason.';
+    expect(
+      driverRequestHistoryNote('awaiting_driver_confirmation', correction),
+      correction,
+    );
   });
 }

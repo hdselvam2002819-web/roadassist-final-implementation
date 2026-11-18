@@ -368,7 +368,8 @@ class ProviderMatchingSafetyTests(APITestCase):
         ) as distance:
             response = self._accept(provider, match)
             self.assertEqual(response.status_code, 200, response.data)
-            distance.assert_called_once()
+            self.assertEqual(distance.call_count, 2)
+            distance.assert_any_call(1.0, 2.0, 1.0, 2.0)
 
         match.refresh_from_db()
         accepted_at = match.responded_at

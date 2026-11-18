@@ -26,11 +26,18 @@ String driverRequestHistoryLabel(String status, String serverLabel) =>
     ? 'Offers created'
     : driverRequestFriendlyStatus(status, serverLabel);
 
-String driverRequestHistoryNote(String status, String note) =>
-    status == 'matched' &&
-        note.trim() == 'Suitable Provider matches were generated.'
-    ? 'Suitable garages can now review your request.'
-    : note;
+String driverRequestHistoryNote(String status, String note) {
+  final trimmed = note.trim();
+  if (status == 'matched' &&
+      trimmed == 'Suitable Provider matches were generated.') {
+    return 'Suitable garages can now review your request.';
+  }
+  if (status == 'requested' &&
+      RegExp(r'^Provider search round \d+ started\.').hasMatch(trimmed)) {
+    return 'You asked RoadAssist to find an available provider again.';
+  }
+  return note;
+}
 
 /// A provider is visible to a driver only after Django has accepted one.
 class DriverRequestProvider {
@@ -69,6 +76,130 @@ class DriverRequestEvent {
   final DateTime? timestamp;
 }
 
+class DriverMatchingInfo {
+  const DriverMatchingInfo({
+    required this.state,
+    required this.pendingCount,
+    required this.canRetry,
+    required this.revision,
+    required this.retryAfterSeconds,
+    required this.reason,
+  });
+
+  final String state;
+  final int pendingCount;
+  final bool canRetry;
+  final int revision;
+  final int retryAfterSeconds;
+  final String reason;
+
+  factory DriverMatchingInfo.fromJson(Object? value) {
+    if (value is! Map) {
+      throw const ApiException('Provider-search status could not be verified.');
+    }
+
+    final state = value['state'];
+    final pending = value['pending_count'];
+    final retry = value['can_retry'];
+    final revision = value['revision'];
+    final wait = value['retry_after_seconds'];
+    final reason = value['reason'];
+
+    if (state is! String ||
+        !{
+          'closed',
+          'waiting',
+          'no_match',
+          'declined',
+          'expired',
+          'unavailable',
+        }.contains(state) ||
+        pending is! int ||
+        pending < 0 ||
+        retry is! bool ||
+        revision is! int ||
+        revision < 1 ||
+        wait is! int ||
+        wait < 0 ||
+        reason is! String ||
+        (state == 'waiting' && pending == 0) ||
+        (retry &&
+            (pending != 0 ||
+                wait != 0 ||
+                state == 'closed' ||
+                state == 'waiting' ||
+                reason != 'ready'))) {
+      throw const ApiException('Provider-search status could not be verified.');
+    }
+
+    return DriverMatchingInfo(
+      state: state,
+      pendingCount: pending,
+      canRetry: retry,
+      revision: revision,
+      retryAfterSeconds: wait,
+      reason: reason,
+    );
+  }
+
+  String get heading {
+    if (reason == 'offer_limit') {
+      return 'No suitable providers available right now';
+    }
+
+    return switch (state) {
+      'waiting' => 'Waiting for a provider',
+      'declined' => 'No provider accepted your request',
+      'expired' => 'No provider responded in time',
+      'no_match' => 'No suitable providers available',
+      _ => 'Previous offers are no longer available',
+    };
+  }
+
+  String get message {
+    if (reason == 'offer_limit') {
+      return 'No suitable providers are available for this request right now. '
+          'Requests refresh automatically to check availability. '
+          'You can still cancel this request.';
+    }
+
+    if (reason == 'emergency') {
+      return 'Ordinary garage emergency dispatch is unavailable. Follow '
+          'your saved safety guidance and contact emergency services '
+          'if there is immediate danger.';
+    }
+
+    if ({'context', 'another_request', 'legacy'}.contains(reason)) {
+      return 'Another search is not available for this request. Review its '
+          'details and safety guidance. An unaccepted request can still '
+          'be cancelled.';
+    }
+
+    final text = switch (state) {
+      'waiting' =>
+        "Your request has been sent to suitable providers. "
+            "We're waiting for a response.",
+      'declined' =>
+        'All current offers were declined. You can try '
+            'finding an available provider again.',
+      'expired' =>
+        'The response windows ended without an acceptance. '
+            'You can try finding an available provider again.',
+      'no_match' =>
+        'No suitable providers are available right now. '
+            'You can try again or cancel your request.',
+      _ =>
+        'The previous offers no longer qualify. You can try '
+            'finding an available provider again.',
+    };
+
+    return retryAfterSeconds == 0
+        ? text
+        : '$text Please wait about $retryAfterSeconds seconds before '
+              'another search.';
+  }
+}
+
 /// Validated, driver-owned data received from the authenticated Django API.
 /// The UI never guesses that a payment was made or a provider accepted.
 class DriverRequestInfo {
@@ -96,6 +227,7 @@ class DriverRequestInfo {
     this.serviceChargeCurrency,
     this.serviceChargeRevision = 0,
     this.workSummary = '',
+    this.matching,
   });
 
   final int id;
@@ -124,6 +256,7 @@ class DriverRequestInfo {
   final String? serviceChargeCurrency;
   final int serviceChargeRevision;
   final String workSummary;
+  final DriverMatchingInfo? matching;
 
   bool get hasRecordedCharge => finalServiceCharge != null;
 
@@ -200,6 +333,36 @@ class DriverRequestsService {
       throw const ApiException('The request details could not be verified.');
     }
     return request;
+  }
+
+  Future<DriverRequestInfo> retryMatching(
+    int id, {
+    required int expectedRevision,
+  }) async {
+    if (id <= 0 || expectedRevision < 1) {
+      throw const ApiException('The provider-search reference is invalid.');
+    }
+
+    final response = await _api.post(
+      '${ApiConfig.serviceRequestDetailEndpoint(id)}retry-matching/',
+      data: {'expected_revision': expectedRevision},
+    );
+
+    final root = _map(response.data);
+
+    if (response.statusCode != 200 || root == null) {
+      throw const ApiException('The provider search was not confirmed.');
+    }
+
+    final updated = _parseRequest(root['service_request']);
+
+    if (updated.id != id ||
+        updated.matching == null ||
+        updated.matching!.revision <= expectedRevision) {
+      throw const ApiException('The provider search was not confirmed.');
+    }
+
+    return updated;
   }
 
   Future<DriverRequestInfo> cancel(int id) async {
@@ -406,6 +569,15 @@ class DriverRequestsService {
       ?registration,
     ].join(' · ');
 
+    final matching = row?['matching'] == null
+        ? null
+        : DriverMatchingInfo.fromJson(row!['matching']);
+
+    if (matching?.canRetry == true &&
+        (provider != null || (status != 'requested' && status != 'matched'))) {
+      throw const ApiException('Provider-search status could not be verified.');
+    }
+
     return DriverRequestInfo(
       id: id,
       vehicleId: vehicleId,
@@ -432,6 +604,7 @@ class DriverRequestsService {
       serviceChargeCurrency: currency,
       serviceChargeRevision: revision,
       workSummary: summary,
+      matching: matching,
       history: List<DriverRequestEvent>.unmodifiable(events),
     );
   }

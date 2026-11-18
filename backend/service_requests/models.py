@@ -130,6 +130,17 @@ class ServiceRequest(models.Model):
     )
     service_charge_revision = models.PositiveIntegerField(default=0)
 
+    matching_revision = models.PositiveIntegerField(
+        default=1,
+        validators=[MinValueValidator(1)],
+    )
+
+    last_matching_attempt_at = models.DateTimeField(
+        blank=True,
+        null=True,
+        default=None,
+    )
+
     requested_at = models.DateTimeField(default=timezone.now)
 
     accepted_at = models.DateTimeField(blank=True, null=True)

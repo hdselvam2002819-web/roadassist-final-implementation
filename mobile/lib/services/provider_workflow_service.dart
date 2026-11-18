@@ -339,6 +339,8 @@ class ProviderJob {
     required this.finalCharge,
     required this.chargeRevision,
     required this.workSummary,
+    this.assessmentMode = 'unrecorded',
+    this.preliminaryAssessment = '',
   });
 
   final int id;
@@ -353,8 +355,8 @@ class ProviderJob {
   final String? assistanceType;
   final String? placeLabel;
   final String breakdownAddress;
-  final double latitude;
-  final double longitude;
+  final double? latitude;
+  final double? longitude;
   final String driverNotes;
   final String? driverName;
   final String? driverPhone;
@@ -363,13 +365,28 @@ class ProviderJob {
   final String? finalCharge;
   final int chargeRevision;
   final String workSummary;
+  final String assessmentMode;
+  final String preliminaryAssessment;
 
   // No Driver contact is read from incoming (unaccepted) offers.
   bool get isAssigned => driverName != null;
 
-  String get place =>
-      placeLabel ??
-      'Coordinates: ${latitude.toStringAsFixed(6)}, ${longitude.toStringAsFixed(6)}';
+  String get place {
+    if (!isAssigned) {
+      return 'Exact location is shared after acceptance.';
+    }
+
+    if (placeLabel != null) {
+      return placeLabel!;
+    }
+
+    final lat = latitude;
+    final lon = longitude;
+
+    return lat == null || lon == null
+        ? 'Breakdown location unavailable'
+        : 'Coordinates: ${lat.toStringAsFixed(6)}, ${lon.toStringAsFixed(6)}';
+  }
 
   String? get nextStatus => switch (status) {
     'accepted' => 'on_the_way',
@@ -391,15 +408,31 @@ class ProviderJob {
     final data = _object(value);
     final vehicleData = _object(data['vehicle']);
     final report = _object(data['issue_report']);
+    final rawMode = report['assessment_mode'];
+    final rawAssessment = report['preliminary_assessment'];
+    if ((rawMode != null &&
+            (rawMode is! String ||
+                !{'structured', 'skipped', 'unrecorded'}.contains(rawMode))) ||
+        (rawAssessment != null && rawAssessment is! String)) {
+      throw const ApiException('The preliminary assessment was invalid.');
+    }
+    final mode = rawMode == null ? 'unrecorded' : rawMode as String;
+    final assessment = mode == 'structured' ? _requiredText(rawAssessment) : '';
     final driver = assigned ? _object(data['driver']) : null;
     if (assigned &&
         driver!['profile_image'] != null &&
         driver['profile_image'] is! String) {
       throw const ApiException('The Driver photo reference was invalid.');
     }
-    final lat = _coordinate(data['breakdown_latitude'], -90, 90);
-    final lon = _coordinate(data['breakdown_longitude'], -180, 180);
-    if (lat == null || lon == null) {
+    final lat = assigned
+        ? _coordinate(data['breakdown_latitude'], -90, 90)
+        : null;
+
+    final lon = assigned
+        ? _coordinate(data['breakdown_longitude'], -180, 180)
+        : null;
+
+    if (assigned && (lat == null || lon == null)) {
       throw const ApiException('The breakdown location is incomplete.');
     }
     final revision = assigned ? _revision(data['service_charge_revision']) : 0;
@@ -421,17 +454,21 @@ class ProviderJob {
       vehicle: [model, ?registration].join(' · '),
       category: _optionalText(data['issue_category_name']) ?? 'Vehicle issue',
       issueDescription: _text(report['description']),
+      assessmentMode: mode,
+      preliminaryAssessment: assessment,
       recommendedAction: _text(report['recommended_action']),
       safetyWarning: _text(report['safety_warning']),
       urgency:
           _optionalText(data['urgency_level_display']) ??
           _text(data['urgency_level']),
       assistanceType: _optionalText(data['assistance_type']),
-      placeLabel: _optionalText(data['breakdown_place_label']),
-      breakdownAddress: _text(data['breakdown_address']),
+      placeLabel: assigned
+          ? _optionalText(data['breakdown_place_label'])
+          : null,
+      breakdownAddress: assigned ? _text(data['breakdown_address']) : '',
       latitude: lat,
       longitude: lon,
-      driverNotes: _text(data['driver_notes']),
+      driverNotes: assigned ? _text(data['driver_notes']) : '',
       driverName: assigned
           ? _optionalText(driver!['display_name']) ??
                 _requiredText(driver['username'])

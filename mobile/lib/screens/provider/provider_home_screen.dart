@@ -809,8 +809,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       explanation: accept
           ? 'Accept only if your garage can safely assist this vehicle. '
                 'You may manage multiple garage jobs independently.'
-          : 'This offer will be declined. No automatic rematching is '
-                'started when all garages decline.',
+          : 'This offer will be declined. The Driver may explicitly '
+                'search for an available provider again later.',
       yesLabel: accept ? 'Accept job' : 'Decline offer',
     );
     if (!accepted) return;
@@ -822,6 +822,16 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         } else {
           await _service.rejectOffer(offer.matchId);
         }
+        if (!_current) return;
+        // A confirmed response removes only THIS offer, without waiting for
+        // unrelated GETs. An ambiguous response never reaches this branch.
+        setState(() {
+          _offers = [
+            for (final current in _offers)
+              if (current.matchId != offer.matchId) current,
+          ];
+          _expandedOfferIds.remove(offer.matchId);
+        });
       },
       completedMessage: accept
           ? 'Offer accepted. View its details in Assigned Jobs.'
@@ -1281,7 +1291,17 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     if (!_current || _busy || !job.isAssigned) {
       return;
     }
-    final opened = await openBreakdownInMaps(job.latitude, job.longitude);
+    final latitude = job.latitude;
+    final longitude = job.longitude;
+
+    if (latitude == null || longitude == null) {
+      setState(() {
+        _message = 'The assigned breakdown location is unavailable.';
+      });
+      return;
+    }
+
+    final opened = await openBreakdownInMaps(latitude, longitude);
     if (!_current || opened) {
       return;
     }
@@ -1394,7 +1414,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       if (job.issueDescription.trim().isNotEmpty)
         _field('Reported problem', job.issueDescription),
       if (distanceKm != null) _field('Distance at matching', '$distanceKm km'),
-      if (job.safetyWarning.trim().isNotEmpty)
+      if (assigned && job.safetyWarning.trim().isNotEmpty)
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1449,10 +1469,19 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         'recovery' => 'Recovery / towing',
         _ => 'Not recorded',
       }),
-      _field('Breakdown location', job.place),
-      _field('Landmark', job.breakdownAddress),
-      if (job.driverNotes.trim().isNotEmpty)
-        _field('Driver notes', job.driverNotes),
+      if (assigned) ...[
+        _field('Breakdown location', job.place),
+        _field('Landmark', job.breakdownAddress),
+        if (job.driverNotes.trim().isNotEmpty)
+          _field('Driver notes', job.driverNotes),
+      ] else
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 8),
+          child: Text(
+            'Exact breakdown location and Driver contact details '
+            'are shared only after acceptance.',
+          ),
+        ),
       if (assigned && showDriverIdentity) ...[
         const Divider(),
         _driverIdentity(job),
@@ -1464,42 +1493,63 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     ],
   );
 
-  Widget _matchingSummary(ProviderOffer offer) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(
-        'Why this offer matches',
-        style: Theme.of(context).textTheme.titleSmall
-            ?.copyWith(fontWeight: FontWeight.w700),
-      ),
-      const SizedBox(height: 6),
-      const Text('• Vehicle and issue matched a declared capability'),
-      Text('• Distance: ${offer.distanceKm} km at matching time'),
-      const Text('• Review safety guidance before accepting'),
-      ExpansionTile(
-        key: Key('provider_offer_matching_details_${offer.matchId}'),
-        title: const Text('View full matching explanation'),
-        tilePadding: EdgeInsets.zero,
-        childrenPadding: const EdgeInsets.only(bottom: 8),
+  /// Incoming offers: one actionable preliminary result and complete safety
+  /// instructions. This is not a confirmed diagnosis or driving clearance.
+  Widget _incomingAssessment(ProviderJob job) {
+    final theme = Theme.of(context);
+    final safetyText = <String>{
+      job.safetyWarning.trim(),
+      job.recommendedAction.trim(),
+    }.where((text) => text.isNotEmpty).join('\n\n');
+    final assessment = switch (job.assessmentMode) {
+      'structured' => job.preliminaryAssessment,
+      'skipped' =>
+        'Troubleshooting was skipped. No preliminary assessment was completed.',
+      _ =>
+        'A structured preliminary assessment is not recorded for this request.',
+    };
+
+    return Padding(
+      key: Key('provider_offer_assessment_${job.id}'),
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (final point in requestGuidancePreview(
-            offer.matchReason,
-            maxPoints: 9999,
-          ))
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('•  '),
-                  Expanded(child: SelectableText(point)),
-                ],
+          Semantics(
+            header: true,
+            child: Text(
+              'Preliminary assessment',
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w700,
               ),
             ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            assessment,
+            key: Key('provider_preliminary_assessment_${job.id}'),
+          ),
+          if (job.assessmentMode == 'structured') ...[
+            const SizedBox(height: 6),
+            const Text(
+              'Rule-based guidance only—not a confirmed mechanical '
+              'diagnosis or confirmation that driving is safe.',
+            ),
+          ],
+          if (safetyText.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            RequestGuidance(
+              title: 'Safety and handling information',
+              fullText: safetyText,
+              safety: true,
+              important: true,
+              expansionKey: Key('provider_offer_full_safety_${job.id}'),
+            ),
+          ],
         ],
       ),
-    ],
-  );
+    );
+  }
 
   Widget _offersPage() {
     if (_business == null) {
@@ -1523,6 +1573,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         for (final offer in _offers)
           _section('Incoming assistance offer', [
             _jobSummary(offer.job, distanceKm: offer.distanceKm),
+            _incomingAssessment(offer.job),
             const SizedBox(height: 8),
             OutlinedButton.icon(
               key: Key('provider_offer_toggle_details_${offer.matchId}'),
@@ -1542,9 +1593,16 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
             ),
             if (_expandedOfferIds.contains(offer.matchId)) ...[
               const SizedBox(height: 12),
-              _matchingSummary(offer),
-              const SizedBox(height: 8),
-              _jobInfo(offer.job, assigned: false, showCoreDetails: false),
+              _field('Urgency', offer.job.urgency),
+              _field('Assistance', switch (offer.job.assistanceType) {
+                'assessment' => 'Roadside assistance',
+                'recovery' => 'Recovery / towing',
+                _ => 'Not recorded',
+              }),
+              const Text(
+                'Exact breakdown location and Driver contact details '
+                'are shared only after acceptance.',
+              ),
             ],
             const SizedBox(height: 8),
             OutlinedButton.icon(

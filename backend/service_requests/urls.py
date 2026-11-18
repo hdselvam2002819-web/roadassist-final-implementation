@@ -13,6 +13,7 @@ from .views import (
     ProviderChargeCorrectionView,
     ProviderIncomingMatchListView,
     ProviderRejectMatchView,
+    DriverRetryMatchingView,
 )
 
 app_name = "service_requests"
@@ -72,6 +73,11 @@ urlpatterns = [
         "<int:pk>/cancel/",
         DriverCancelServiceRequestView.as_view(),
         name="driver-request-cancel",
+    ),
+    path(
+        "<int:pk>/retry-matching/",
+        DriverRetryMatchingView.as_view(),
+        name="driver-retry-matching",
     ),
     path(
         "<int:pk>/",

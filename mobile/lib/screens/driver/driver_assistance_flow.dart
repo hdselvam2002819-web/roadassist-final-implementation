@@ -39,6 +39,7 @@ class DriverAssistanceFlow extends StatefulWidget {
     required this.onReturnToReport,
     required this.onReturnHome,
     this.onOpenMyRequests,
+    this.onStartNewReport,
     this.knownIssueReportId,
     this.initialProblemDescription = '',
     this.visible = true,
@@ -56,6 +57,7 @@ class DriverAssistanceFlow extends StatefulWidget {
   final VoidCallback onReturnToReport;
   final VoidCallback onReturnHome;
   final VoidCallback? onOpenMyRequests;
+  final VoidCallback? onStartNewReport;
   final int? knownIssueReportId;
   final String initialProblemDescription;
   final bool visible;
@@ -155,6 +157,7 @@ class DriverAssistanceFlowState extends State<DriverAssistanceFlow> {
                   // the entire diagnostic destination mounted offstage.
                   onLeave: widget.onReturnHome,
                   onOpenMyRequests: widget.onOpenMyRequests,
+                  onStartNewReport: widget.onStartNewReport,
                 ),
               ),
             ),

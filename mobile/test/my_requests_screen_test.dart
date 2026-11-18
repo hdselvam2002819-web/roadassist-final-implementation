@@ -21,6 +21,7 @@ DriverRequestInfo _request({
   int serviceChargeRevision = 0,
   String workSummary = '',
   List<DriverRequestEvent>? history,
+  DriverMatchingInfo? matching,
 }) => DriverRequestInfo(
   id: id,
   vehicleId: 17,
@@ -53,6 +54,7 @@ DriverRequestInfo _request({
   serviceChargeCurrency: finalServiceCharge == null ? null : 'LKR',
   serviceChargeRevision: serviceChargeRevision,
   workSummary: workSummary,
+  matching: matching,
   history:
       history ??
       [
@@ -73,6 +75,8 @@ class _Service extends DriverRequestsService {
   int detailCalls = 0;
   int cancelCalls = 0;
   int completionCalls = 0;
+  int retryCalls = 0;
+  Future<DriverRequestInfo> Function(int, int)? retryOverride;
   final detailIds = <int>[];
   final cancelIds = <int>[];
   final completionIds = <int>[];
@@ -144,6 +148,27 @@ class _Service extends DriverRequestsService {
     ];
     return updated;
   }
+
+  @override
+  Future<DriverRequestInfo> retryMatching(
+    int id, {
+    required int expectedRevision,
+  }) async {
+    retryCalls++;
+
+    final handler = retryOverride;
+    if (handler == null) {
+      throw StateError('Unexpected retry in test.');
+    }
+
+    final updated = await handler(id, expectedRevision);
+    rows = [
+      for (final row in rows)
+        if (row.id == id) updated else row,
+    ];
+
+    return updated;
+  }
 }
 
 class _Harness {
@@ -200,6 +225,33 @@ Future<void> _tab(WidgetTester tester, String name) async {
   await tester.ensureVisible(tab);
   await tester.tap(tab);
   await tester.pumpAndSettle();
+}
+
+DriverMatchingInfo _matching({
+  String state = 'no_match',
+  bool retry = true,
+  int revision = 1,
+  int pending = 0,
+  int waitSeconds = 0,
+  String? reason,
+}) => DriverMatchingInfo(
+  state: state,
+  pendingCount: pending,
+  canRetry: retry,
+  revision: revision,
+  retryAfterSeconds: waitSeconds,
+  reason: reason ?? (retry ? 'ready' : 'pending'),
+);
+
+Future<void> _phase6PumpUntil(
+  WidgetTester tester,
+  bool Function() reached,
+) async {
+  for (var i = 0; i < 30 && !reached(); i++) {
+    await tester.pump(const Duration(milliseconds: 1));
+  }
+
+  expect(reached(), isTrue, reason: 'Fixture barrier not reached.');
 }
 
 void main() {
@@ -1086,5 +1138,237 @@ void main() {
     );
     expect(h.service.cancelCalls, 0);
     expect(h.service.completionCalls, 0);
+  });
+
+  testWidgets('Waiting, cooldown and capped searches hide retry', (
+    tester,
+  ) async {
+    for (final matching in [
+      _matching(state: 'waiting', retry: false, pending: 1),
+      _matching(
+        state: 'expired',
+        retry: false,
+        waitSeconds: 35,
+        reason: 'cooldown',
+      ),
+      _matching(state: 'declined', retry: false, reason: 'offer_limit'),
+    ]) {
+      final h = _Harness();
+      h.service.rows = [_request(matching: matching)];
+
+      await h.mount(tester);
+
+      expect(find.byKey(const Key('driver_request_retry_28')), findsNothing);
+      expect(h.service.retryCalls, 0);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('Retry single-flight updates only its own request', (
+    tester,
+  ) async {
+    final h = _Harness();
+    h.service.rows = [_request(matching: _matching()), _request(id: 29)];
+
+    final gate = Completer<DriverRequestInfo>();
+
+    addTearDown(() {
+      if (!gate.isCompleted) {
+        gate.complete(_request(matching: _matching(revision: 2)));
+      }
+    });
+
+    h.service.retryOverride = (id, revision) {
+      expect(id, 28);
+      expect(revision, 1);
+      return gate.future;
+    };
+
+    await h.mount(tester);
+
+    final button = find.byKey(const Key('driver_request_retry_28'));
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+
+    await _phase6PumpUntil(tester, () => h.service.retryCalls == 1);
+
+    // Another tap cannot dispatch a second request.
+    await tester.tap(button, warnIfMissed: false);
+    await tester.pump();
+    expect(h.service.retryCalls, 1);
+
+    gate.complete(
+      _request(
+        matching: _matching(
+          state: 'waiting',
+          retry: false,
+          revision: 2,
+          pending: 1,
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    expect(h.service.retryCalls, 1);
+    expect(find.byKey(const Key('driver_matching_heading_28')), findsOneWidget);
+    expect(find.byKey(const Key('driver_request_retry_28')), findsNothing);
+    expect(h.service.rows.singleWhere((r) => r.id == 29).matching, isNull);
+    expect(h.service.cancelCalls, 0);
+    expect(h.service.completionCalls, 0);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Changed server state prevents retry POST', (tester) async {
+    final h = _Harness();
+    h.service.rows = [_request(matching: _matching())];
+
+    await h.mount(tester);
+
+    // The UI still has the original card, but Django now reports
+    // that a provider has already accepted.
+    h.service.rows = [_request(status: 'accepted', accepted: true)];
+
+    await _tap(tester, 'driver_request_retry_28');
+
+    expect(h.service.detailCalls, 1);
+    expect(h.service.retryCalls, 0);
+    expect(h.service.cancelCalls, 0);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Uncertain retry uses GET without repeated POST', (tester) async {
+    final h = _Harness();
+    h.service.rows = [_request(matching: _matching())];
+
+    h.service.retryOverride = (_, _) async {
+      throw const ApiException('Fictional timeout');
+    };
+
+    await h.mount(tester);
+    await _tap(tester, 'driver_request_retry_28');
+
+    expect(h.service.retryCalls, 1);
+    expect(h.service.detailCalls, 2);
+
+    final button = tester.widget<FilledButton>(
+      find.byKey(const Key('driver_request_retry_28')),
+    );
+
+    expect(button.onPressed, isNull);
+    expect(find.textContaining('outcome is uncertain'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Account replacement drops a late retry result', (tester) async {
+    final old = _Harness();
+    old.service.rows = [_request(matching: _matching())];
+
+    final gate = Completer<DriverRequestInfo>();
+
+    addTearDown(() {
+      if (!gate.isCompleted) {
+        gate.complete(_request(matching: _matching(revision: 2)));
+      }
+    });
+
+    old.service.retryOverride = (_, _) => gate.future;
+    await old.mount(tester);
+
+    final button = find.byKey(const Key('driver_request_retry_28'));
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+
+    await _phase6PumpUntil(tester, () => old.service.retryCalls == 1);
+
+    old.current = false;
+    await tester.pumpWidget(const SizedBox.shrink());
+
+    final newer = _Harness();
+    newer.service.rows = [_request(id: 99)];
+    await newer.mount(tester);
+
+    gate.complete(_request(matching: _matching(revision: 2)));
+
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('driver_request_card_28')), findsNothing);
+    expect(find.byKey(const Key('driver_request_card_99')), findsOneWidget);
+    expect(newer.service.retryCalls, 0);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Retry panel supports narrow screens and large text', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 900);
+    tester.view.devicePixelRatio = 1;
+
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final h = _Harness();
+    h.service.rows = [_request(matching: _matching(state: 'declined'))];
+
+    await h.mount(tester, textScale: 2);
+
+    expect(find.byKey(const Key('driver_request_retry_28')), findsOneWidget);
+
+    await tester.ensureVisible(
+      find.byKey(const Key('driver_request_retry_28')),
+    );
+
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Latest status does not retain an outdated waiting claim', (
+    tester,
+  ) async {
+    final h = _Harness();
+    h.service.rows = [_request(matching: _matching())];
+    h.service.retryOverride = (_, _) async => _request(
+      matching: _matching(
+        state: 'waiting',
+        retry: false,
+        revision: 2,
+        pending: 1,
+      ),
+    );
+    await h.mount(tester);
+    await _tap(tester, 'driver_request_retry_28');
+    expect(h.service.retryCalls, 1);
+
+    h.service.rows = [
+      _request(
+        status: 'requested',
+        matching: _matching(
+          state: 'declined',
+          retry: false,
+          revision: 2,
+          reason: 'offer_limit',
+        ),
+      ),
+    ];
+    await tester.pump(const Duration(seconds: 15));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('No suitable providers available right now'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Waiting for a provider response'),
+      findsNothing,
+    );
+    expect(h.service.retryCalls, 1);
+    expect(h.service.cancelCalls, 0);
+    expect(h.service.completionCalls, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

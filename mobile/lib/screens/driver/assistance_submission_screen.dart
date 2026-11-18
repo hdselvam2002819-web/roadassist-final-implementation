@@ -16,6 +16,7 @@ class AssistanceSubmissionScreen extends StatefulWidget {
     required this.isSessionCurrent,
     required this.onLeave,
     this.onOpenMyRequests,
+    this.onStartNewReport,
     this.onCancelBeforeSending,
     this.knownIssueReportId,
     this.visible = true,
@@ -27,6 +28,7 @@ class AssistanceSubmissionScreen extends StatefulWidget {
   final bool Function() isSessionCurrent;
   final VoidCallback onLeave;
   final VoidCallback? onOpenMyRequests;
+  final VoidCallback? onStartNewReport;
 
   /// Called only before the first request attempt, to edit the preserved form.
   final VoidCallback? onCancelBeforeSending;
@@ -43,6 +45,8 @@ class AssistanceSubmissionScreenState
   late final AssistanceSubmissionCoordinator _coordinator;
   AssistanceSubmissionOutcome? _outcome;
   bool _busy = false;
+  Object? _newReportOperation;
+  String? _newReportMessage;
 
   bool get _sessionCurrent => mounted && widget.isSessionCurrent();
   bool get _canAct => _sessionCurrent && widget.visible && !_busy;
@@ -101,6 +105,100 @@ class AssistanceSubmissionScreenState
       plan: plan,
       isSessionCurrent: widget.isSessionCurrent,
     );
+  }
+
+  @override
+  void didUpdateWidget(covariant AssistanceSubmissionScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // An offstage account/route cannot complete an old eligibility check.
+    // Never reset an in-flight or uncertain submission coordinator here.
+    if (!widget.visible && _newReportOperation != null) {
+      _newReportOperation = null;
+      _newReportMessage = null;
+      _busy = false;
+    }
+
+    // The Driver starts another report through Home -> Report a breakdown.
+    // Only a CONFIRMED old request may be reset, and only after a fresh
+    // backend eligibility GET. Uncertain submissions remain protected.
+    if (widget.visible &&
+        !oldWidget.visible &&
+        _stage == AssistanceSubmissionStage.created &&
+        _outcome?.request != null &&
+        widget.onStartNewReport != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_canAct && _stage == AssistanceSubmissionStage.created) {
+          unawaited(_startAnotherReport());
+        }
+      });
+    }
+  }
+
+  Future<void> _startAnotherReport() async {
+    final request = _outcome?.request;
+    if (!_canAct ||
+        _stage != AssistanceSubmissionStage.created ||
+        request == null ||
+        widget.onStartNewReport == null) {
+      return;
+    }
+
+    final operation = Object();
+    bool ownsOperation() =>
+        identical(_newReportOperation, operation) &&
+        _sessionCurrent &&
+        widget.visible &&
+        _stage == AssistanceSubmissionStage.created &&
+        _outcome?.request?.id == request.id;
+
+    setState(() {
+      _newReportOperation = operation;
+      _newReportMessage = null;
+      _busy = true;
+    });
+
+    var startNew = false;
+    try {
+      final eligibility = await widget.service.checkEligibility();
+      if (!ownsOperation()) return;
+      if (eligibility == AssistanceEligibility.eligible) {
+        startNew = true;
+      } else {
+        setState(() {
+          _newReportMessage = switch (eligibility) {
+            AssistanceEligibility.activeRequest =>
+              'You already have an active assistance request. '
+                  'Open My Requests to review it.',
+            AssistanceEligibility.paymentRequired =>
+              'A completed service still requires payment. '
+                  'Open My Requests to review it.',
+            AssistanceEligibility.eligible => null,
+          };
+        });
+      }
+    } catch (_) {
+      if (ownsOperation()) {
+        setState(() {
+          _newReportMessage =
+              'Could not check whether another request is allowed. '
+              'Check the connection and try again.';
+        });
+      }
+    } finally {
+      if (mounted && identical(_newReportOperation, operation)) {
+        setState(() {
+          _newReportOperation = null;
+          _busy = false;
+        });
+      }
+    }
+
+    if (startNew &&
+        _canAct &&
+        _stage == AssistanceSubmissionStage.created &&
+        _outcome?.request?.id == request.id) {
+      widget.onStartNewReport?.call();
+    }
   }
 
   Future<void> _start() async {
@@ -192,62 +290,8 @@ class AssistanceSubmissionScreenState
     });
   }
 
-  Widget _createdContent(DriverAssistanceRequest request, int? matchCount) {
+  Widget _createdContent() {
     final theme = Theme.of(context);
-
-    final status = switch (request.status) {
-      'requested' when matchCount == 0 => (
-        title: 'No eligible providers found',
-        message:
-            'Your request was saved, but no matching providers were found '
-            'at submission.',
-      ),
-      'requested' => (
-        title: 'Waiting for an update',
-        message: 'Check My Requests for the latest request status.',
-      ),
-      'matched' => (
-        title: 'Waiting for provider acceptance',
-        message:
-            'A provider match exists; none had accepted at the last update.',
-      ),
-      'accepted' => (
-        title: 'Provider accepted',
-        message: 'View accepted-provider details in My Requests.',
-      ),
-      'on_the_way' => (
-        title: 'Provider on the way',
-        message: 'Check My Requests for the latest update.',
-      ),
-      'arrived' => (
-        title: 'Provider arrived',
-        message: 'The server reports that the provider has arrived.',
-      ),
-      'in_progress' => (
-        title: 'Assistance in progress',
-        message: 'The server reports that assistance is in progress.',
-      ),
-      'awaiting_driver_confirmation' => (
-        title: 'Completion confirmation needed',
-        message: 'Confirm in My Requests only after the work is complete.',
-      ),
-      'completed' => (
-        title: 'Request completed',
-        message: 'The completed request remains in My Requests.',
-      ),
-      'cancelled' => (
-        title: 'Request cancelled',
-        message: 'The cancelled request remains in your history.',
-      ),
-      'rejected' => (
-        title: 'Request marked rejected',
-        message: 'Review the saved request in My Requests.',
-      ),
-      _ => (
-        title: 'Check request status',
-        message: 'Open My Requests for the latest available details.',
-      ),
-    };
 
     return Card(
       key: const Key('assistance_created_summary'),
@@ -276,19 +320,11 @@ class AssistanceSubmissionScreenState
                 ),
               ),
             ),
-            const SizedBox(height: 20),
-            Text(
-              status.title,
-              key: const Key('assistance_provider_status_heading'),
-              textAlign: TextAlign.center,
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              status.message,
-              key: const Key('assistance_provider_status_message'),
+            const SizedBox(height: 12),
+            const Text(
+              'Your roadside assistance request has been recorded. '
+              'Check My Requests for provider availability and status updates.',
+              key: Key('assistance_provider_status_message'),
               textAlign: TextAlign.center,
             ),
           ],
@@ -414,7 +450,7 @@ class AssistanceSubmissionScreenState
             key: Key('assistance_confirmation_unavailable'),
           );
         }
-        return _createdContent(request, result?.matchCount);
+        return _createdContent();
       case AssistanceSubmissionStage.sessionChanged:
         return const SizedBox.shrink();
     }
@@ -448,6 +484,16 @@ class AssistanceSubmissionScreenState
                 label: const Text('Go to My Requests'),
               ),
               const SizedBox(height: 8),
+            ],
+            if (_newReportMessage != null) ...[
+              const SizedBox(height: 8),
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _newReportMessage!,
+                  key: const Key('assistance_new_report_message'),
+                ),
+              ),
             ],
             if (canLeave)
               TextButton(

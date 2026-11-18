@@ -17,6 +17,8 @@ Response<dynamic> _reply(int status, Object? data) => Response<dynamic>(
 
 class _Api extends ApiClient {
   int sessionChecks = 0;
+  int eligibilityReads = 0;
+  Future<Response<dynamic>> Function()? onEligibility;
   Future<Response<dynamic>> Function()? onSessionCheck;
   _Api() : super(const TokenStorageService());
 
@@ -46,6 +48,11 @@ class _Api extends ApiClient {
     String path, {
     Map<String, dynamic>? queryParameters,
   }) {
+    if (path == ApiConfig.assistanceEligibilityEndpoint) {
+      eligibilityReads++;
+      return onEligibility?.call() ??
+          Future.value(_reply(200, {'eligible': true, 'reason': 'eligible'}));
+    }
     if (path == ApiConfig.diagnosticCategoriesEndpoint) {
       sessionChecks++;
       return onSessionCheck?.call() ?? Future.value(_reply(200, <Object>[]));
@@ -137,8 +144,10 @@ Future<void> _mount(
   bool Function()? isSessionCurrent,
   void Function()? onLeave,
   void Function()? onOpenMyRequests,
+  void Function()? onStartNewReport,
   AssistanceDetailsDraft details = _details,
   double textScale = 1,
+  bool visible = true,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -155,7 +164,9 @@ Future<void> _mount(
             isSessionCurrent: isSessionCurrent ?? () => true,
             onLeave: onLeave ?? () {},
             onOpenMyRequests: onOpenMyRequests,
+            onStartNewReport: onStartNewReport,
             knownIssueReportId: savedReportId,
+            visible: visible,
           ),
         ),
       ),
@@ -234,7 +245,7 @@ void main() {
     );
   }
 
-  testWidgets('Confirmed success is compact and zero matches are explicit', (
+  testWidgets('Confirmed success is compact without a stale provider status', (
     tester,
   ) async {
     final api = _Api();
@@ -244,12 +255,16 @@ void main() {
     await _tap(tester, 'assistance_send_request');
 
     expect(find.text('Request sent!'), findsOneWidget);
+    expect(find.textContaining('Request #'), findsNothing);
     expect(
-      find.byKey(const Key('assistance_created_request_reference')),
+      find.text('Saved update: No eligible providers found'),
       findsNothing,
     );
-    expect(find.textContaining(RegExp(r'Request\s*#\s*\d+')), findsNothing);
-    expect(find.text('No eligible providers found'), findsOneWidget);
+    expect(find.textContaining('none had accepted'), findsNothing);
+    expect(
+      find.textContaining('Waiting for provider acceptance'),
+      findsNothing,
+    );
     expect(find.text('Last confirmed status'), findsNothing);
     expect(find.textContaining('Problem:'), findsNothing);
     expect(find.textContaining('Type:'), findsNothing);
@@ -291,12 +306,12 @@ void main() {
       await _tap(tester, 'assistance_check_requests');
 
       expect(find.text('Request sent!'), findsOneWidget);
+      expect(find.textContaining('Request #'), findsNothing);
       expect(
-        find.byKey(const Key('assistance_created_request_reference')),
+        find.textContaining('Waiting for provider acceptance'),
         findsNothing,
       );
-      expect(find.textContaining(RegExp(r'Request\s*#\s*\d+')), findsNothing);
-      expect(find.text(entry.value), findsOneWidget);
+      expect(find.textContaining('none had accepted'), findsNothing);
       expect(find.text('No eligible providers found'), findsNothing);
       expect(find.textContaining('Problem:'), findsNothing);
       expect(api.assistancePosts, hasLength(1));
@@ -568,5 +583,129 @@ void main() {
     expect(api.assistancePosts, hasLength(1));
     expect(find.byKey(const Key('assistance_submission_screen')), findsNothing);
     expect(find.byKey(const Key('assistance_request_created')), findsNothing);
+  });
+  for (final reason in ['eligible', 'active_request', 'payment_required']) {
+    testWidgets('Reopening via Home checks backend eligibility: $reason', (
+      tester,
+    ) async {
+      final api = _Api();
+      var starts = 0;
+      api.onCreate = (_) async => _created(reportId: 73);
+      api.onEligibility = () async =>
+          _reply(200, {'eligible': reason == 'eligible', 'reason': reason});
+      await _mount(
+        tester,
+        api,
+        savedReportId: 73,
+        onStartNewReport: () => starts++,
+      );
+      expect(
+        find.byKey(const Key('assistance_start_new_report')),
+        findsNothing,
+      );
+      await _tap(tester, 'assistance_send_request');
+      // Home hides the old confirmed receipt; Report a breakdown reopens it.
+      await _mount(
+        tester,
+        api,
+        savedReportId: 73,
+        onStartNewReport: () => starts++,
+        visible: false,
+      );
+      expect(api.eligibilityReads, 0);
+      await _mount(
+        tester,
+        api,
+        savedReportId: 73,
+        onStartNewReport: () => starts++,
+        visible: true,
+      );
+      expect(
+        find.byKey(const Key('assistance_start_new_report')),
+        findsNothing,
+      );
+      expect(api.eligibilityReads, 1);
+      expect(starts, reason == 'eligible' ? 1 : 0);
+      expect(api.assistancePosts, hasLength(1));
+      expect(api.skippedPosts, isEmpty);
+      if (reason != 'eligible') {
+        expect(
+          find.byKey(const Key('assistance_new_report_message')),
+          findsOneWidget,
+        );
+      }
+    });
+  }
+
+  testWidgets('Uncertain creation cannot start another report', (tester) async {
+    final api = _Api();
+    var starts = 0;
+    api.onCreate = (_) async => throw const FormatException('Lost response');
+    api.onList = () async => _reply(200, <Object>[]);
+    await _mount(
+      tester,
+      api,
+      savedReportId: 73,
+      onStartNewReport: () => starts++,
+    );
+    await _tap(tester, 'assistance_send_request');
+    await _mount(
+      tester,
+      api,
+      savedReportId: 73,
+      onStartNewReport: () => starts++,
+      visible: false,
+    );
+    await _mount(
+      tester,
+      api,
+      savedReportId: 73,
+      onStartNewReport: () => starts++,
+      visible: true,
+    );
+    expect(find.byKey(const Key('assistance_start_new_report')), findsNothing);
+    expect(api.eligibilityReads, 0);
+    expect(starts, 0);
+    expect(api.assistancePosts, hasLength(1));
+  });
+
+  testWidgets('Old session cannot act on new-report eligibility', (
+    tester,
+  ) async {
+    final api = _Api();
+    var current = true;
+    var starts = 0;
+    api.onCreate = (_) async => _created(reportId: 73);
+    api.onEligibility = () async {
+      current = false;
+      return _reply(200, {'eligible': true, 'reason': 'eligible'});
+    };
+    await _mount(
+      tester,
+      api,
+      savedReportId: 73,
+      isSessionCurrent: () => current,
+      onStartNewReport: () => starts++,
+    );
+    await _tap(tester, 'assistance_send_request');
+    await _mount(
+      tester,
+      api,
+      savedReportId: 73,
+      isSessionCurrent: () => current,
+      onStartNewReport: () => starts++,
+      visible: false,
+    );
+    await _mount(
+      tester,
+      api,
+      savedReportId: 73,
+      isSessionCurrent: () => current,
+      onStartNewReport: () => starts++,
+      visible: true,
+    );
+    expect(starts, 0);
+    expect(api.eligibilityReads, 1);
+    expect(api.assistancePosts, hasLength(1));
   });
 }

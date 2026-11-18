@@ -1041,6 +1041,13 @@ class _DiagnosticQuestionnaireScreenState
     _showTop();
   }
 
+  void _startAnotherAssistanceReport() {
+    if (!_canAct || !_assistanceOpen || _draft != null) return;
+    // Only a confirmed prior submission and an explicit successful backend
+    // eligibility GET can invoke this callback. No new POST occurs here.
+    unawaited(_loadVehicles());
+  }
+
   void _closeAssistanceBeforeSend() {
     if (!_canAct || !_assistanceOpen) return;
     setState(() {
@@ -1522,6 +1529,7 @@ class _DiagnosticQuestionnaireScreenState
             onReturnToReport: _closeAssistanceBeforeSend,
             onReturnHome: widget.onBackToHome,
             onOpenMyRequests: widget.onOpenMyRequests,
+            onStartNewReport: _startAnotherAssistanceReport,
             knownIssueReportId: _assistanceSavedReportId,
             initialProblemDescription: _assistanceSavedReportId == null
                 ? ''

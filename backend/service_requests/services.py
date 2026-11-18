@@ -3,14 +3,22 @@ from decimal import Decimal, InvalidOperation
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
+from django.db.models import F
 from django.utils import timezone
 
 from diagnostics.models import IssueReport
 from matching.models import ProviderMatch
 from matching.services import (
+    append_provider_matches,
     evaluate_declared_capability,
     generate_provider_matches,
+)
+
+from matching.offer_policy import (
+    matching_state,
+    offer_deadline,
+    offer_is_actionable,
 )
 from providers.models import ProviderCapability
 from .models import RequestStatusHistory, ServiceRequest
@@ -75,7 +83,7 @@ def record_status_change(service_request, status, changed_by, note=""):
     )
 
 
-def get_blocking_request(driver):
+def get_blocking_request(driver, *, exclude_request_id=None):
     """
     Phase 4D rule.
 
@@ -85,21 +93,23 @@ def get_blocking_request(driver):
     Phase 7 should update this helper to check PaymentRecord before
     treating a completed request as blocking.
     """
+
+    requests = ServiceRequest.objects.filter(driver=driver)
+
+    if exclude_request_id is not None:
+        requests = requests.exclude(pk=exclude_request_id)
+
     completed_request = (
-        ServiceRequest.objects.filter(
-            driver=driver,
-            status=ServiceRequest.Status.COMPLETED,
-        )
+        requests.filter(status=ServiceRequest.Status.COMPLETED)
         .order_by("-requested_at")
         .first()
     )
+
     if completed_request is not None:
         return completed_request
+
     return (
-        ServiceRequest.objects.filter(
-            driver=driver,
-            status__in=ACTIVE_BLOCKING_STATUSES,
-        )
+        requests.filter(status__in=ACTIVE_BLOCKING_STATUSES)
         .order_by("-requested_at")
         .first()
     )
@@ -132,18 +142,25 @@ def create_service_request_and_match(driver, validated_data):
 
     if issue_report.vehicle.driver_id != driver.id:
         raise ServiceWorkflowError(
-            {"issue_report_id": "The IssueReport vehicle does not belong to the authenticated Driver."}
+            {
+                "issue_report_id": "The IssueReport vehicle does not belong to the authenticated Driver."
+            }
         )
     if not issue_report.vehicle.is_active:
         raise ServiceWorkflowError(
-            {"issue_report_id": "Roadside assistance cannot be requested for an inactive vehicle."}
+            {
+                "issue_report_id": "Roadside assistance cannot be requested for an inactive vehicle."
+            }
         )
     if (
         issue_report.is_resolved
-        or issue_report.troubleshooting_status == IssueReport.TroubleshootingStatus.RESOLVED
+        or issue_report.troubleshooting_status
+        == IssueReport.TroubleshootingStatus.RESOLVED
     ):
         raise ServiceWorkflowError(
-            {"issue_report_id": "A resolved IssueReport cannot be used to request roadside assistance."}
+            {
+                "issue_report_id": "A resolved IssueReport cannot be used to request roadside assistance."
+            }
         )
 
     allowed_report_statuses = (
@@ -168,14 +185,18 @@ def create_service_request_and_match(driver, validated_data):
     )
     if duplicate_request_exists:
         raise ServiceWorkflowError(
-            {"issue_report_id": "A non-cancelled roadside service request already exists for this IssueReport."}
+            {
+                "issue_report_id": "A non-cancelled roadside service request already exists for this IssueReport."
+            }
         )
 
     blocking_request = get_blocking_request(driver)
     if blocking_request is not None:
         if blocking_request.status == ServiceRequest.Status.COMPLETED:
             raise ServiceWorkflowError(
-                {"detail": "Complete payment for your previous roadside service before requesting another service."}
+                {
+                    "detail": "Complete payment for your previous roadside service before requesting another service."
+                }
             )
         raise ServiceWorkflowError(
             {"detail": "You already have an active roadside service request."}
@@ -188,7 +209,9 @@ def create_service_request_and_match(driver, validated_data):
     if not isinstance(requested_urgency, str) or requested_urgency not in URGENCY_RANK:
         raise ServiceWorkflowError({"urgency_level": "Enter a valid urgency level."})
     if requested_assistance_type not in AssistanceType.values:
-        raise ServiceWorkflowError({"assistance_type": "Select assessment or recovery."})
+        raise ServiceWorkflowError(
+            {"assistance_type": "Select assessment or recovery."}
+        )
 
     has_structured_metadata = (
         issue_report.submission_id is not None
@@ -212,19 +235,27 @@ def create_service_request_and_match(driver, validated_data):
             and issue_report.possible_fault_area.code is not None
         ):
             raise ServiceWorkflowConflict(
-                {"issue_report_id": "The structured diagnostic metadata is incomplete. Repeat structured troubleshooting."}
+                {
+                    "issue_report_id": "The structured diagnostic metadata is incomplete. Repeat structured troubleshooting."
+                }
             )
         if not settings.ROADASSIST_LEGACY_DIAGNOSTICS_ENABLED:
             raise ServiceWorkflowConflict(
-                {"issue_report_id": "Create a structured diagnostic report before requesting new roadside assistance."}
+                {
+                    "issue_report_id": "Create a structured diagnostic report before requesting new roadside assistance."
+                }
             )
         if requested_assistance_type != AssistanceType.ASSESSMENT:
             raise ServiceWorkflowConflict(
-                {"assistance_type": "An explicit recovery request requires a structured diagnostic report."}
+                {
+                    "assistance_type": "An explicit recovery request requires a structured diagnostic report."
+                }
             )
         assistance_type = None
         effective_urgency = (
-            "emergency" if issue_report.severity_level == "emergency" else requested_urgency
+            "emergency"
+            if issue_report.severity_level == "emergency"
+            else requested_urgency
         )
 
     service_request = ServiceRequest(
@@ -242,6 +273,7 @@ def create_service_request_and_match(driver, validated_data):
         urgency_level=effective_urgency,
         assistance_type=assistance_type,
         driver_notes=validated_data.get("driver_notes", ""),
+        last_matching_attempt_at=timezone.now(),
     )
     run_model_validation(service_request)
     service_request.save()
@@ -254,8 +286,13 @@ def create_service_request_and_match(driver, validated_data):
 
     issue_report.assistance_requested = True
     issue_report_update_fields = ["assistance_requested", "updated_at"]
-    if issue_report.troubleshooting_status == IssueReport.TroubleshootingStatus.GUIDANCE_SHOWN:
-        issue_report.troubleshooting_status = IssueReport.TroubleshootingStatus.UNRESOLVED
+    if (
+        issue_report.troubleshooting_status
+        == IssueReport.TroubleshootingStatus.GUIDANCE_SHOWN
+    ):
+        issue_report.troubleshooting_status = (
+            IssueReport.TroubleshootingStatus.UNRESOLVED
+        )
         issue_report.is_resolved = False
         issue_report_update_fields.extend(["troubleshooting_status", "is_resolved"])
     run_model_validation(issue_report)
@@ -331,14 +368,168 @@ def _locked_provider_offer(match_id, provider_user):
 
 
 @transaction.atomic
+def retry_provider_matching(
+    service_request_id,
+    driver,
+    expected_revision,
+):
+    try:
+        request = (
+            ServiceRequest.objects.select_for_update()
+            .select_related(
+                "driver",
+                "vehicle",
+                "issue_report",
+                "issue_report__vehicle",
+                "issue_report__issue_category",
+                "issue_report__possible_fault_area",
+                "issue_category",
+                "possible_fault_area",
+            )
+            .get(
+                pk=service_request_id,
+                driver=driver,
+            )
+        )
+    except ServiceRequest.DoesNotExist:
+        raise ServiceWorkflowNotFound("The service request was not found.") from None
+
+    if (
+        type(expected_revision) is not int
+        or expected_revision < 1
+        or expected_revision != request.matching_revision
+    ):
+        raise ServiceWorkflowConflict(
+            "The provider-search state changed. " "Refresh this request."
+        )
+
+    now = timezone.now()
+
+    if not matching_state(request, now=now)["can_retry"]:
+        raise ServiceWorkflowConflict(
+            "Another search is unavailable now. "
+            "Refresh the request to review its "
+            "provider-search status."
+        )
+
+    claimed = ServiceRequest.objects.filter(
+        pk=request.pk,
+        driver=driver,
+        matching_revision=expected_revision,
+        accepted_provider__isnull=True,
+        status__in=(
+            ServiceRequest.Status.REQUESTED,
+            ServiceRequest.Status.MATCHED,
+        ),
+    ).update(
+        matching_revision=F("matching_revision") + 1,
+        last_matching_attempt_at=now,
+        status=ServiceRequest.Status.REQUESTED,
+        updated_at=now,
+    )
+
+    if claimed != 1:
+        raise ServiceWorkflowConflict(
+            "The request changed before another " "search could start."
+        )
+
+    expired_count = 0
+    closed_count = 0
+
+    pending = list(
+        ProviderMatch.objects.filter(
+            service_request=request,
+            response_status=ProviderMatch.ResponseStatus.PENDING,
+        ).select_related("service_request")
+    )
+
+    for offer in pending:
+        deadline = offer_deadline(offer)
+
+        expired = deadline is not None and deadline <= now
+
+        changed = ProviderMatch.objects.filter(
+            pk=offer.pk,
+            response_status=ProviderMatch.ResponseStatus.PENDING,
+        ).update(
+            response_status=(
+                ProviderMatch.ResponseStatus.EXPIRED
+                if expired
+                else ProviderMatch.ResponseStatus.CLOSED
+            ),
+            responded_at=deadline if expired else now,
+        )
+
+        if changed != 1:
+            raise ServiceWorkflowConflict(
+                "An offer changed while the new " "search was starting."
+            )
+
+        expired_count += int(expired)
+        closed_count += int(not expired)
+
+    request.matching_revision = expected_revision + 1
+    request.last_matching_attempt_at = now
+    request.status = ServiceRequest.Status.REQUESTED
+    request.updated_at = now
+
+    try:
+        matches = append_provider_matches(
+            request,
+            now=now,
+        )
+    except (DjangoValidationError, IntegrityError):
+        raise ServiceWorkflowConflict(
+            "The provider search could not be " "recorded safely. Refresh it."
+        ) from None
+
+    record_status_change(
+        request,
+        ServiceRequest.Status.REQUESTED,
+        driver,
+        note=(
+            f"Provider search round "
+            f"{request.matching_revision} started. "
+            f"{expired_count} offer(s) expired; "
+            f"{closed_count} unavailable offer(s) closed. "
+            "Each Provider may receive at most "
+            "two offers for this request."
+        ),
+    )
+
+    if matches:
+        request.status = ServiceRequest.Status.MATCHED
+
+        request.save(
+            update_fields=[
+                "status",
+                "updated_at",
+            ]
+        )
+
+        record_status_change(
+            request,
+            ServiceRequest.Status.MATCHED,
+            driver,
+            note="Suitable Provider matches were generated.",
+        )
+
+    return request, len(matches)
+
+
+@transaction.atomic
 def accept_provider_match(match_id, provider_user):
     provider_match, service_request = _locked_provider_offer(match_id, provider_user)
     if provider_match.response_status != ProviderMatch.ResponseStatus.PENDING:
         raise ServiceWorkflowConflict("This Provider match is no longer pending.")
     if service_request.accepted_provider_id is not None:
-        raise ServiceWorkflowConflict("Another Provider has already accepted this request.")
+        raise ServiceWorkflowConflict(
+            "Another Provider has already accepted this request."
+        )
     if service_request.status != ServiceRequest.Status.MATCHED:
-        raise ServiceWorkflowConflict("This service request is no longer available for acceptance.")
+        raise ServiceWorkflowConflict(
+            "This service request is no longer available for acceptance."
+        )
 
     provider_profile = provider_match.provider_profile
     if not provider_profile.is_active:
@@ -358,7 +549,9 @@ def accept_provider_match(match_id, provider_user):
             )
         )
     except ProviderCapability.DoesNotExist:
-        raise ServiceWorkflowConflict("The matched capability is no longer available.") from None
+        raise ServiceWorkflowConflict(
+            "The matched capability is no longer available."
+        ) from None
 
     try:
         context = request_matching_context(service_request)
@@ -370,7 +563,18 @@ def accept_provider_match(match_id, provider_user):
             "The Provider no longer satisfies this offer’s capability scope."
         )
     provider_match.matched_capability = capability
+    provider_match.service_request = service_request
+
     response_time = timezone.now()
+
+    if not offer_is_actionable(
+        provider_match,
+        now=response_time,
+    ):
+        raise ServiceWorkflowConflict(
+            "This offer expired or belongs "
+            "to an earlier search."
+        )
 
     service_request.accepted_provider = provider_profile
     service_request.status = ServiceRequest.Status.ACCEPTED
@@ -380,6 +584,7 @@ def accept_provider_match(match_id, provider_user):
         pk=service_request.pk,
         status=ServiceRequest.Status.MATCHED,
         accepted_provider__isnull=True,
+        matching_revision=service_request.matching_revision,
     ).update(
         accepted_provider=provider_profile,
         status=ServiceRequest.Status.ACCEPTED,
@@ -387,7 +592,9 @@ def accept_provider_match(match_id, provider_user):
         updated_at=response_time,
     )
     if claimed != 1:
-        raise ServiceWorkflowConflict("This request changed before acceptance was confirmed.")
+        raise ServiceWorkflowConflict(
+            "This request changed before acceptance was confirmed."
+        )
 
     provider_match.response_status = ProviderMatch.ResponseStatus.ACCEPTED
     provider_match.responded_at = response_time
@@ -426,10 +633,30 @@ def reject_provider_match(match_id, provider_user):
     if service_request.accepted_provider_id is not None:
         raise ServiceWorkflowConflict("This request has already been accepted.")
     if service_request.status != ServiceRequest.Status.MATCHED:
-        raise ServiceWorkflowConflict("This request is no longer available for an offer response.")
+        raise ServiceWorkflowConflict(
+            "This request is no longer available for an offer response."
+        )
 
     response_time = timezone.now()
-    provider_match.response_status = ProviderMatch.ResponseStatus.REJECTED
+
+    deadline = offer_deadline(provider_match)
+
+    if (
+        provider_match.matching_round
+        != service_request.matching_revision
+        or (
+            deadline is not None
+            and deadline <= response_time
+        )
+    ):
+        raise ServiceWorkflowConflict(
+            "This offer expired or belongs "
+            "to an earlier search."
+        )
+
+    provider_match.response_status = (
+        ProviderMatch.ResponseStatus.REJECTED
+    )
     provider_match.responded_at = response_time
     run_model_validation(provider_match)
     responded = ProviderMatch.objects.filter(
@@ -446,14 +673,19 @@ def reject_provider_match(match_id, provider_user):
         service_request=service_request,
         response_status=ProviderMatch.ResponseStatus.PENDING,
     ).exists()
-    if not another_pending_match_exists and service_request.status == ServiceRequest.Status.MATCHED:
+    if (
+        not another_pending_match_exists
+        and service_request.status == ServiceRequest.Status.MATCHED
+    ):
         changed = ServiceRequest.objects.filter(
             pk=service_request.pk,
             status=ServiceRequest.Status.MATCHED,
             accepted_provider__isnull=True,
         ).update(status=ServiceRequest.Status.REQUESTED, updated_at=response_time)
         if changed != 1:
-            raise ServiceWorkflowConflict("This request changed while the offer was being declined.")
+            raise ServiceWorkflowConflict(
+                "This request changed while the offer was being declined."
+            )
         service_request.status = ServiceRequest.Status.REQUESTED
         record_status_change(
             service_request=service_request,
@@ -490,15 +722,12 @@ def transition_provider_status(
         raise ServiceWorkflowError(
             {
                 "status": (
-                    f"Cannot change status from "
-                    f"{previous_status} to {new_status}."
+                    f"Cannot change status from " f"{previous_status} to {new_status}."
                 ),
             }
         )
 
-    finishing = (
-        new_status == ServiceRequest.Status.AWAITING_DRIVER_CONFIRMATION
-    )
+    finishing = new_status == ServiceRequest.Status.AWAITING_DRIVER_CONFIRMATION
     changes = {
         "status": new_status,
         "updated_at": timezone.now(),
@@ -506,9 +735,7 @@ def transition_provider_status(
 
     if provider_notes is not None:
         if not isinstance(provider_notes, str):
-            raise ServiceWorkflowError(
-                {"provider_notes": "Supply text."}
-            )
+            raise ServiceWorkflowError({"provider_notes": "Supply text."})
         changes["provider_notes"] = provider_notes
 
     if finishing:
@@ -517,17 +744,14 @@ def transition_provider_status(
                 {"final_service_charge": "Enter the final service charge."}
             )
         if not isinstance(work_summary, str):
-            raise ServiceWorkflowError(
-                {"work_summary": "Describe the work completed."}
-            )
+            raise ServiceWorkflowError({"work_summary": "Describe the work completed."})
 
         summary = work_summary.strip()
         if not summary or len(summary) > 2000:
             raise ServiceWorkflowError(
                 {
                     "work_summary": (
-                        "Supply a nonblank work summary of at most "
-                        "2000 characters."
+                        "Supply a nonblank work summary of at most " "2000 characters."
                     ),
                 }
             )
@@ -592,13 +816,8 @@ def correct_service_charge(
     expected_charge_revision,
     reason,
 ):
-    if (
-        provider_user.role != User.Role.PROVIDER
-        or not provider_user.is_active
-    ):
-        raise ServiceWorkflowNotFound(
-            "The assigned service request was not found."
-        )
+    if provider_user.role != User.Role.PROVIDER or not provider_user.is_active:
+        raise ServiceWorkflowNotFound("The assigned service request was not found.")
 
     try:
         service_request = ServiceRequest.objects.select_for_update().get(
@@ -610,10 +829,7 @@ def correct_service_charge(
             "The assigned service request was not found."
         ) from None
 
-    if (
-        service_request.status
-        != ServiceRequest.Status.AWAITING_DRIVER_CONFIRMATION
-    ):
+    if service_request.status != ServiceRequest.Status.AWAITING_DRIVER_CONFIRMATION:
         raise ServiceWorkflowConflict(
             "Charges can be corrected only while awaiting Driver confirmation."
         )
@@ -626,10 +842,7 @@ def correct_service_charge(
             "This historical request has no recorded charge to correct."
         )
 
-    if (
-        type(expected_charge_revision) is not int
-        or expected_charge_revision < 1
-    ):
+    if type(expected_charge_revision) is not int or expected_charge_revision < 1:
         raise ServiceWorkflowError(
             {"expected_charge_revision": "Supply a valid integer revision."}
         )
@@ -654,9 +867,7 @@ def correct_service_charge(
         )
 
     if not isinstance(reason, str):
-        raise ServiceWorkflowError(
-            {"reason": "Supply a correction reason."}
-        )
+        raise ServiceWorkflowError({"reason": "Supply a correction reason."})
 
     normalized_reason = " ".join(reason.split())
     if not normalized_reason or len(normalized_reason) > 500:
@@ -717,17 +928,12 @@ def confirm_driver_completion(
             driver=driver,
         )
     except ServiceRequest.DoesNotExist:
-        raise ServiceWorkflowNotFound(
-            "The service request was not found."
-        ) from None
+        raise ServiceWorkflowNotFound("The service request was not found.") from None
 
     if service_request.accepted_provider_id is None:
         raise ServiceWorkflowError("This request has no accepted Provider.")
 
-    if (
-        service_request.status
-        != ServiceRequest.Status.AWAITING_DRIVER_CONFIRMATION
-    ):
+    if service_request.status != ServiceRequest.Status.AWAITING_DRIVER_CONFIRMATION:
         raise ServiceWorkflowError(
             "Completion can only be confirmed after the Provider "
             "marks the work as finished."
@@ -737,10 +943,7 @@ def confirm_driver_completion(
     revision = service_request.service_charge_revision
 
     if charge is not None:
-        if (
-            reviewed_service_charge is None
-            or reviewed_service_charge_revision is None
-        ):
+        if reviewed_service_charge is None or reviewed_service_charge_revision is None:
             raise ServiceWorkflowError(
                 {
                     "detail": (
@@ -765,10 +968,7 @@ def confirm_driver_completion(
             reviewed_service_charge,
             "reviewed_service_charge",
         )
-        if (
-            reviewed != charge
-            or reviewed_service_charge_revision != revision
-        ):
+        if reviewed != charge or reviewed_service_charge_revision != revision:
             raise ServiceWorkflowConflict(
                 {
                     "detail": (
@@ -853,7 +1053,9 @@ def cancel_driver_request(service_request_id, driver):
         updated_at=cancellation_time,
     )
     if changed != 1:
-        raise ServiceWorkflowConflict("This request changed before cancellation was confirmed.")
+        raise ServiceWorkflowConflict(
+            "This request changed before cancellation was confirmed."
+        )
     service_request.status = ServiceRequest.Status.CANCELLED
     service_request.cancelled_at = cancellation_time
     service_request.updated_at = cancellation_time
