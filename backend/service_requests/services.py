@@ -126,7 +126,9 @@ def create_service_request_and_match(driver, validated_data):
 
     try:
         issue_report = (
-            IssueReport.objects.select_for_update()
+            # Lock the issue report itself, not nullable related fault areas.
+            # PostgreSQL rejects FOR UPDATE on a nullable outer join.
+            IssueReport.objects.select_for_update(of=("self",))
             .select_related("vehicle", "issue_category", "possible_fault_area")
             .get(pk=issue_report_id, driver=driver)
         )
@@ -375,7 +377,9 @@ def retry_provider_matching(
 ):
     try:
         request = (
-            ServiceRequest.objects.select_for_update()
+            # Keep the request's row lock without locking nullable
+            # select_related() joins (supported by PostgreSQL and SQLite).
+            ServiceRequest.objects.select_for_update(of=("self",))
             .select_related(
                 "driver",
                 "vehicle",

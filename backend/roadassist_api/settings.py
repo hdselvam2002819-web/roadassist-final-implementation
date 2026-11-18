@@ -91,12 +91,35 @@ WSGI_APPLICATION = 'roadassist_api.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+# Keep SQLite available as a safe fallback until the PostgreSQL migration
+# and its full regression testing have been verified.
+# Select one of: sqlite (default) or postgresql.
+ROADASSIST_DB_BACKEND = config('ROADASSIST_DB_BACKEND', default='sqlite').strip().lower()
+
+if ROADASSIST_DB_BACKEND == 'sqlite':
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+        }
     }
-}
+elif ROADASSIST_DB_BACKEND == 'postgresql':
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': config('POSTGRES_DB', default='roadassist_db'),
+            'USER': config('POSTGRES_USER', default='roadassist_app'),
+            'PASSWORD': config('POSTGRES_PASSWORD'),
+            'HOST': config('POSTGRES_HOST', default='127.0.0.1'),
+            'PORT': config('POSTGRES_PORT', default=5432, cast=int),
+            'CONN_MAX_AGE': 0,
+            'OPTIONS': {'connect_timeout': 5},
+        }
+    }
+else:
+    raise ValueError(
+        'ROADASSIST_DB_BACKEND must be either sqlite or postgresql.'
+    )
 
 
 # Password validation

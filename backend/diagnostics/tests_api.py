@@ -875,7 +875,8 @@ class StructuredDiagnosticsAPITests(APITestCase):
         )
 
     def test_duplicate_insert_recovery_returns_existing_winner(self):
-        self.assertEqual(connection.vendor, "sqlite")
+        # The database-enforced uniqueness and replay recovery must work
+        # on both SQLite and PostgreSQL.
         self._activate_references()
         winner = self._created_report()
         original_lookup = services._existing_submission_result
@@ -904,7 +905,8 @@ class StructuredDiagnosticsAPITests(APITestCase):
         self._assert_private(response, winner.submission_fingerprint)
 
     def test_sqlite_lock_failures_are_sanitized_and_not_retried(self):
-        self.assertEqual(connection.vendor, "sqlite")
+        if connection.vendor != "sqlite":
+            self.skipTest("SQLite-specific native lock error codes")
         self._activate_references()
         payload = self._payload(answers={"braking_loss": "yes"})
         marker = "private-database-error-marker"

@@ -178,7 +178,9 @@ def save_capability(profile_id, values, capability_id=None):
     else:
         try:
             capability = (
-                ProviderCapability.objects.select_for_update()
+                # Fault area is optional. Lock only the capability row to
+                # avoid PostgreSQL's nullable outer-join FOR UPDATE error.
+                ProviderCapability.objects.select_for_update(of=("self",))
                 .select_related("issue_category", "fault_area")
                 .get(pk=capability_id, provider_profile=profile)
             )
