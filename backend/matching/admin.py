@@ -5,6 +5,8 @@ from .models import ProviderMatch
 
 @admin.register(ProviderMatch)
 class ProviderMatchAdmin(admin.ModelAdmin):
+    actions = None
+
     list_display = (
         "service_request",
         "rank",
@@ -50,6 +52,9 @@ class ProviderMatchAdmin(admin.ModelAdmin):
     ordering = ("service_request", "rank")
 
     def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
         return False
 
     def has_delete_permission(self, request, obj=None):

@@ -5,6 +5,8 @@ from .models import Vehicle
 
 @admin.register(Vehicle)
 class VehicleAdmin(admin.ModelAdmin):
+    actions = None
+
     list_display = (
         'registration_number',
         'make',
@@ -24,3 +26,11 @@ class VehicleAdmin(admin.ModelAdmin):
         'driver__email',
     )
     list_select_related = ('driver',)
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

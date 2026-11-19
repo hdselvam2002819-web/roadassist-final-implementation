@@ -1,11 +1,19 @@
 """Read-only payment audit in Django Admin (no manual paid overrides)."""
 
 from django.contrib import admin
+from django.contrib.auth import get_permission_codename
 
 from .models import PaymentRecord, PaymentAttempt, StripeWebhookEvent
 
 
 class ReadOnlyPaymentAdmin(admin.ModelAdmin):
+    actions = None
+
+    def has_view_permission(self, request, obj=None):
+        opts = self.opts
+        codename = get_permission_codename("view", opts)
+        return request.user.has_perm(f"{opts.app_label}.{codename}")
+
     def has_add_permission(self, request):
         return False
 
@@ -14,6 +22,9 @@ class ReadOnlyPaymentAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+
 
 
 @admin.register(PaymentRecord)

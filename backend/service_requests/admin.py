@@ -8,6 +8,8 @@ from .models import RequestStatusHistory, ServiceRequest
 
 @admin.register(ServiceRequest)
 class ServiceRequestAdmin(admin.ModelAdmin):
+    actions = None
+
     list_display = (
         "id",
         "driver",
@@ -60,33 +62,30 @@ class ServiceRequestAdmin(admin.ModelAdmin):
         "updated_at",
     )
 
-    def has_delete_permission(self, request, obj=None):
-        if obj is not None and (
-            obj.final_service_charge is not None or obj.provider_matches.exists()
-        ):
-            return False
-
-        return super().has_delete_permission(request, obj)
 
     def get_actions(self, request):
         actions = super().get_actions(request)
         actions.pop("delete_selected", None)
         return actions
 
-    def delete_queryset(self, request, queryset):
-        if queryset.filter(
-            Q(final_service_charge__isnull=False) | Q(provider_matches__isnull=False)
-        ).exists():
-            raise PermissionDenied(
-                "Requests with financial information or offer history "
-                "cannot be deleted."
-            )
+    def has_add_permission(self, request):
+        return False
 
-        return super().delete_queryset(request, queryset)
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def delete_queryset(self, request, queryset):
+        raise PermissionDenied("Service requests cannot be deleted in Admin.")
+
 
 
 @admin.register(RequestStatusHistory)
 class RequestStatusHistoryAdmin(admin.ModelAdmin):
+    actions = None
+
     list_display = (
         "service_request",
         "status",
@@ -110,6 +109,12 @@ class RequestStatusHistoryAdmin(admin.ModelAdmin):
         "created_at",
     )
 
+
+
+
+    def delete_queryset(self, request, queryset):
+        raise PermissionDenied("Request history is an append-only workflow audit.")
+
     def has_add_permission(self, request):
         return False
 
@@ -118,6 +123,3 @@ class RequestStatusHistoryAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
-
-    def delete_queryset(self, request, queryset):
-        raise PermissionDenied("Request history is an append-only workflow audit.")
