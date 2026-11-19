@@ -80,6 +80,7 @@ def driver_request_queryset(driver):
             "possible_fault_area",
             "accepted_provider",
             "accepted_provider__user",
+            "payment_record",
         )
         .prefetch_related("status_history__changed_by")
     )
@@ -96,6 +97,7 @@ def provider_assigned_queryset(provider_user):
             "possible_fault_area",
             "accepted_provider",
             "accepted_provider__user",
+            "payment_record",
         )
         .prefetch_related("status_history__changed_by")
     )
@@ -233,7 +235,7 @@ class DriverConfirmCompletionView(WorkflowDatabaseErrorMixin, APIView):
         )
         return Response(
             {
-                "message": "Service completion confirmed. Payment is now required.",
+                "message": "Service completion confirmed. Check My Requests for payment status.",
                 "service_request": ServiceRequestSerializer(
                     service_request, context={"request": request}
                 ).data,

@@ -48,6 +48,12 @@ class ApiConfig {
   static const String assistanceEligibilityEndpoint =
       '${serviceRequestsEndpoint}eligibility/';
 
+  static String paymentCheckoutEndpoint(int requestId) {
+    if (requestId <= 0) throw ArgumentError.value(requestId, 'requestId');
+    return '/api/payments/requests/$requestId/checkout/';
+  }
+
+
   static String serviceRequestDetailEndpoint(int id) {
     if (id <= 0) throw ArgumentError.value(id, 'id', 'Must be positive.');
     return '$serviceRequestsEndpoint$id/';

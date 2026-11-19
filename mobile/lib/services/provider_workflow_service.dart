@@ -339,6 +339,7 @@ class ProviderJob {
     required this.finalCharge,
     required this.chargeRevision,
     required this.workSummary,
+    this.paymentStatus = 'unavailable',
     this.assessmentMode = 'unrecorded',
     this.preliminaryAssessment = '',
   });
@@ -365,6 +366,9 @@ class ProviderJob {
   final String? finalCharge;
   final int chargeRevision;
   final String workSummary;
+  // Read-only settlement status supplied by the Provider assigned-jobs API.
+  // Only the backend can confirm a payment as paid.
+  final String paymentStatus;
   final String assessmentMode;
   final String preliminaryAssessment;
 
@@ -437,6 +441,22 @@ class ProviderJob {
     }
     final revision = assigned ? _revision(data['service_charge_revision']) : 0;
     final charge = assigned ? _amount(data['final_service_charge']) : null;
+    final rawPaymentStatus = assigned ? data['payment_status'] : null;
+    if (rawPaymentStatus != null && rawPaymentStatus is! String) {
+      throw const ApiException('The payment status could not be verified.');
+    }
+    // Backward-compatible for older test fixtures: absent/unknown status
+    // never becomes a claim of payment. Only an exact 'paid' is verified.
+    final paymentStatus =
+        rawPaymentStatus is String &&
+            const {
+              'paid',
+              'pending',
+              'no_charge',
+              'unavailable',
+            }.contains(rawPaymentStatus)
+        ? rawPaymentStatus
+        : 'unavailable';
     if (assigned && ((charge == null) != (revision == 0))) {
       throw const ApiException('The service charge state is inconsistent.');
     }
@@ -481,6 +501,7 @@ class ProviderJob {
       finalCharge: charge,
       chargeRevision: revision,
       workSummary: assigned ? _text(data['work_summary']) : '',
+      paymentStatus: paymentStatus,
     );
   }
 }

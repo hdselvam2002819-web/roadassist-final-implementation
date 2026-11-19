@@ -84,14 +84,10 @@ def record_status_change(service_request, status, changed_by, note=""):
 
 
 def get_blocking_request(driver, *, exclude_request_id=None):
-    """
-    Phase 4D rule.
+    """Active work or any *unsettled* completed job blocks new assistance.
 
-    Active requests block another request. Completed requests also
-    block because successful payment does not exist until Phase 7.
-
-    Phase 7 should update this helper to check PaymentRecord before
-    treating a completed request as blocking.
+    Missing financial records remain blocked; only a verified Stripe test
+    settlement or an explicitly recorded zero-charge settlement is exempt.
     """
 
     requests = ServiceRequest.objects.filter(driver=driver)
@@ -101,6 +97,7 @@ def get_blocking_request(driver, *, exclude_request_id=None):
 
     completed_request = (
         requests.filter(status=ServiceRequest.Status.COMPLETED)
+        .exclude(payment_record__status__in=("paid", "no_charge"))
         .order_by("-requested_at")
         .first()
     )
@@ -1019,6 +1016,19 @@ def confirm_driver_completion(
         changed_by=driver,
         note="Driver confirmed completion of the roadside service.",
     )
+
+    # A Driver-confirmed, explicitly recorded zero charge is settled without Stripe.
+    # Historical NULL charges are never silently treated as free.
+    if charge == Decimal("0.00"):
+        from payments.models import PaymentRecord
+
+        PaymentRecord.objects.create(
+            service_request=service_request,
+            amount_minor=0,
+            currency="LKR",
+            service_charge_revision=revision,
+            status=PaymentRecord.Status.NO_CHARGE,
+        )
 
     return service_request
 

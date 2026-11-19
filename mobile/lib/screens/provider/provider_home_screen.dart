@@ -1406,10 +1406,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     ProviderJob job, {
     String? distanceKm,
     bool assigned = false,
+    bool showVehicle = true,
   }) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      _field('Vehicle', job.vehicle),
+      if (showVehicle) _field('Vehicle', job.vehicle),
       _field('Issue', job.category),
       if (job.issueDescription.trim().isNotEmpty)
         _field('Reported problem', job.issueDescription),
@@ -1636,13 +1637,30 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     );
   }
 
+  String _completedPaymentLabel(ProviderJob job) => switch (job.paymentStatus) {
+    'paid' => 'Payment verified',
+    'pending' => 'Payment pending',
+    'no_charge' => 'No payment required',
+    _ => 'Payment unavailable',
+  };
+
   Widget _jobsPage({required bool completed}) {
     if (_business == null) {
       return const Text('Complete your garage business setup first.');
     }
-    final jobs = _jobs
+    final filteredJobs = _jobs
         .where((job) => (job.status == 'completed') == completed)
         .toList(growable: false);
+    // Keep existing server order within each group. Completed jobs needing
+    // payment attention appear before verified and no-charge jobs.
+    final jobs = completed
+        ? <ProviderJob>[
+            ...filteredJobs.where((job) => job.paymentStatus == 'pending'),
+            ...filteredJobs.where((job) => job.paymentStatus == 'unavailable'),
+            ...filteredJobs.where((job) => job.paymentStatus == 'no_charge'),
+            ...filteredJobs.where((job) => job.paymentStatus == 'paid'),
+          ]
+        : filteredJobs;
     if (jobs.isEmpty) {
       return _section(completed ? 'Completed jobs' : 'Active jobs', [
         Text(
@@ -1664,9 +1682,18 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         ],
         for (final job in jobs)
           _section(
-            'Assigned job · ${job.status == 'completed' ? 'Payment pending' : job.statusLabel}',
+            job.status == 'completed'
+                ? 'Completed · ${_completedPaymentLabel(job)}'
+                : 'Assigned job · ${job.statusLabel}',
             [
-              _jobSummary(job, assigned: true),
+              if (completed && job.paymentStatus == 'paid') ...[
+                // Keep verified paid jobs compact. Full read-only details
+                // remain available when the operator expands this card.
+                _field('Vehicle', job.vehicle),
+                if (job.finalCharge != null)
+                  _field('Final service charge', 'LKR ${job.finalCharge}'),
+              ] else
+                _jobSummary(job, assigned: true),
               const SizedBox(height: 8),
               OutlinedButton.icon(
                 key: Key('provider_job_toggle_details_${job.id}'),
@@ -1684,12 +1711,23 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               ),
               if (_expandedJobIds.contains(job.id)) ...[
                 const SizedBox(height: 10),
+                if (completed && job.paymentStatus == 'paid') ...[
+                  _jobSummary(job, assigned: true, showVehicle: false),
+                  const SizedBox(height: 8),
+                ],
                 _jobInfo(
                   job,
                   assigned: true,
                   showCoreDetails: false,
                   showDriverIdentity: false,
                 ),
+                if (completed && job.paymentStatus == 'paid') ...[
+                  const Divider(),
+                  _field('Charge revision', '${job.chargeRevision}'),
+                  _field('Work summary', job.workSummary),
+                  _field('Payment status', _completedPaymentLabel(job)),
+                  _field('Payment method', 'Online card'),
+                ],
               ],
               const SizedBox(height: 8),
               if (!completed)
@@ -1701,7 +1739,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                   icon: const Icon(Icons.map_outlined),
                   label: const Text('Open breakdown in Maps'),
                 ),
-              if (job.finalCharge != null) ...[
+              if (job.finalCharge != null &&
+                  !(completed && job.paymentStatus == 'paid')) ...[
                 const Divider(),
                 _field('Final service charge', 'LKR ${job.finalCharge}'),
                 _field('Charge revision', '${job.chargeRevision}'),
@@ -1725,12 +1764,26 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                   icon: const Icon(Icons.edit_note),
                   label: const Text('Correct charge (reason required)'),
                 ),
-              ] else if (job.status == 'completed') ...[
-                const Text(
-                  'The Driver confirmed the service work. Payment is pending; '
-                  'online payment will be added in Phase 7. '
-                  'The recorded service charge is locked.',
-                ),
+              ] else if (job.status == 'completed' &&
+                  job.paymentStatus != 'paid') ...[
+                _field('Payment status', _completedPaymentLabel(job)),
+                if (job.paymentStatus == 'pending')
+                  const Text(
+                    'The Driver confirmed the service work. Payment is '
+                    'still pending verification. The recorded service charge '
+                    'is locked.',
+                  )
+                else if (job.paymentStatus == 'no_charge')
+                  const Text(
+                    'The confirmed service requires no online payment. '
+                    'The recorded service charge is locked.',
+                  )
+                else
+                  const Text(
+                    'The payment status is unavailable. Check the latest '
+                    'server records or contact an administrator. Do not '
+                    'assume this job has been paid.',
+                  ),
               ] else if (job.nextStatus != null) ...[
                 FilledButton.icon(
                   key: Key('provider_advance_job_${job.id}'),

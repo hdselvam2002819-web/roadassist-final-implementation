@@ -55,6 +55,7 @@ INSTALLED_APPS = [
     'providers',
     'service_requests',
     'matching',
+    'payments',
 ]
 
 MIDDLEWARE = [
@@ -221,3 +222,10 @@ MAILERS = {
 PASSWORD_RESET_TIMEOUT = 60 * 60 * 24
 
 ROADASSIST_LEGACY_DIAGNOSTICS_ENABLED = True
+
+# Stripe Checkout TEST mode only. No live keys are accepted by the payment code.
+# Keep these in backend/.env, never in Git.
+STRIPE_SECRET_KEY = config('STRIPE_SECRET_KEY', default='')
+STRIPE_WEBHOOK_SECRET = config('STRIPE_WEBHOOK_SECRET', default='')
+STRIPE_CHECKOUT_SUCCESS_URL = config('STRIPE_CHECKOUT_SUCCESS_URL', default='')
+STRIPE_CHECKOUT_CANCEL_URL = config('STRIPE_CHECKOUT_CANCEL_URL', default='')

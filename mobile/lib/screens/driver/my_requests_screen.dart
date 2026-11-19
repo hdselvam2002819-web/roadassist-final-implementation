@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../services/driver_requests_service.dart';
 import '../../services/api_exception.dart';
@@ -16,6 +17,9 @@ class MyRequestsScreen extends StatefulWidget {
     required this.onReportBreakdown,
     required this.onBackToHome,
     required this.onActionBusyChanged,
+    this.openCheckout,
+    this.returnRequestId,
+    this.returnRequestRevision = 0,
     super.key,
   });
 
@@ -24,6 +28,14 @@ class MyRequestsScreen extends StatefulWidget {
   final VoidCallback onReportBreakdown;
   final VoidCallback onBackToHome;
   final ValueChanged<bool> onActionBusyChanged;
+
+  /// Injectable for widget tests; defaults to an external secure browser.
+  final Future<bool> Function(Uri)? openCheckout;
+
+  /// Untrusted navigation hint from the browser, always checked by the
+  /// authenticated service-request API before displaying details.
+  final int? returnRequestId;
+  final int returnRequestRevision;
 
   @override
   State<MyRequestsScreen> createState() => _MyRequestsScreenState();
@@ -43,6 +55,7 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
   bool _loadingList = false;
   bool _loadingDetail = false;
   bool _performingAction = false;
+  bool _startingCheckout = false;
   bool _hasLoaded = false;
   String? _listError;
   String? _detailError;
@@ -62,6 +75,7 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
 
   bool get _cardInteractionBusy =>
       _performingAction ||
+      _startingCheckout ||
       _loadingList ||
       _loadingDetail ||
       _liveRefreshInFlight ||
@@ -82,14 +96,74 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (widget.returnRequestId != null) {
+      _selectedId = widget.returnRequestId;
+      _requestTab = 2; // Completed services live under Done.
+    }
     _liveRefreshTimer = Timer.periodic(_refreshEvery, (_) {
       unawaited(_refreshQuietly());
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_current) return;
       ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
-      unawaited(_loadRequests());
+      unawaited(_loadInitialRequests());
     });
+  }
+
+  Future<void> _loadInitialRequests() async {
+    await _loadRequests();
+    final id = _selectedId;
+    if (!_current || id == null || _loadingList) return;
+    if (!_requests.any((item) => item.id == id)) {
+      setState(() {
+        _selectedId = null;
+        _feedback = 'This request is not available in your Driver account.';
+      });
+      return;
+    }
+    await _refreshDetail();
+  }
+
+  @override
+  void didUpdateWidget(covariant MyRequestsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.returnRequestId != null &&
+        widget.returnRequestRevision != oldWidget.returnRequestRevision) {
+      final id = widget.returnRequestId!;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_current) unawaited(_openReturnedRequest(id));
+      });
+    }
+  }
+
+  Future<void> _openReturnedRequest(int id) async {
+    if (!_current ||
+        _performingAction ||
+        _startingCheckout ||
+        _cancelRequestId != null) {
+      return;
+    }
+    setState(() {
+      _selectedId = id;
+      _detail = null;
+      _requestTab = 2;
+      _feedback = null;
+      _detailError = null;
+      _confirmation = null;
+    });
+    await _loadRequests();
+    if (!_current || _selectedId != id) {
+      return;
+    }
+    if (!_requests.any((item) => item.id == id)) {
+      // A link never bypasses the signed-in Driver's ownership check.
+      setState(() {
+        _selectedId = null;
+        _feedback = 'This request is not available in your Driver account.';
+      });
+      return;
+    }
+    await _refreshDetail();
   }
 
   @override
@@ -230,6 +304,11 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
     if (_selectedId == updated.id) {
       _detail = updated;
     }
+    // A verified settlement supersedes the temporary browser-return hint.
+    if (updated.isPaid &&
+        _feedback?.startsWith('Payment page opened.') == true) {
+      _feedback = null;
+    }
   }
 
   Future<void> _refreshDetail() async {
@@ -260,6 +339,53 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
     } finally {
       if (_current) {
         setState(() => _loadingDetail = false);
+      }
+    }
+  }
+
+  /// Only an explicit Driver tap starts this mutation; resume refresh is GET-only.
+  Future<void> _openPayment(DriverRequestInfo request) async {
+    if (!_current ||
+        _cardInteractionBusy ||
+        _confirmation != null ||
+        _selectedId != request.id ||
+        _detailError != null ||
+        !request.canStartCheckout) {
+      return;
+    }
+    setState(() {
+      _startingCheckout = true;
+      _feedback = null;
+    });
+    widget.onActionBusyChanged(true);
+    try {
+      final link = await widget.service.createCheckout(request.id);
+      if (!_current || _selectedId != request.id) {
+        return;
+      }
+      final opened =
+          await (widget.openCheckout?.call(link) ??
+              launchUrl(link, mode: LaunchMode.externalApplication));
+      if (!_current || _selectedId != request.id) {
+        return;
+      }
+      setState(
+        () => _feedback = opened
+            ? 'Payment page opened. Return to RoadAssist to see the '
+                  'verified payment status. Do not pay again until it updates.'
+            : 'Could not open the payment browser. Refresh and try again.',
+      );
+    } catch (_) {
+      if (!_current || _selectedId != request.id) {
+        return;
+      }
+      setState(
+        () => _feedback = 'Checkout could not be confirmed. Refresh your request before trying again.',
+      );
+    } finally {
+      if (_current) {
+        setState(() => _startingCheckout = false);
+        widget.onActionBusyChanged(false);
       }
     }
   }
@@ -524,8 +650,8 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
         _requestTab = driverRequestTabForStatus(updated.status);
         _feedback = action == 'cancel'
             ? 'The server confirmed this request was cancelled.'
-            : 'The server confirmed completion. Payment will be handled '
-                  'in a later phase.';
+            : 'The server confirmed completion. Open My Requests to pay '
+                  'the final service charge securely.';
       });
     } catch (error) {
       // Guard 2: permission to start reconciliation.
@@ -647,9 +773,14 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
 
   // Django keeps `completed` for confirmed service work, independently of
   // the payment workflow. Do not misrepresent unpaid work as a paid request.
-  String _visibleRequestStatus(DriverRequestInfo request) =>
-      request.isCompletedAwaitingPayment
+  String _visibleRequestStatus(DriverRequestInfo request) => request.isPaid
+      ? 'Paid'
+      : request.isNoCharge
+      ? 'No payment required'
+      : request.isCompletedAwaitingPayment
       ? 'Payment pending'
+      : request.status == 'completed' && request.paymentStatus == 'unavailable'
+      ? 'Payment unavailable'
       : driverRequestFriendlyStatus(request.status, request.statusLabel);
 
   Widget _status(DriverRequestInfo request) => Chip(
@@ -1033,11 +1164,14 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
             (_feedback != null &&
                 (_feedback!.contains('could not be confirmed') ||
                     _feedback!.contains('outcome is uncertain'))))
-          OutlinedButton.icon(
-            key: const Key('driver_request_refresh_detail'),
-            onPressed: _cardInteractionBusy ? null : _refreshDetail,
-            icon: const Icon(Icons.refresh),
-            label: const Text('Check status now'),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              key: const Key('driver_request_refresh_detail'),
+              onPressed: _cardInteractionBusy ? null : _refreshDetail,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+            ),
           ),
         if (detail != null && detail.id == requestId) ...[
           const SizedBox(height: 12),
@@ -1082,13 +1216,15 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
               const SizedBox(height: 6),
               _line('Work performed', detail.workSummary),
               const SizedBox(height: 8),
-              Text(
-                'If the amount is incorrect, contact the garage and ask '
-                'for a correction before confirming the completed work.',
-                // Preserve the existing widget key for regression coverage.
-                // The server-side charge revision is still sent unchanged.
-                key: Key('driver_request_charge_revision_${detail.id}'),
-              ),
+              // Charge correction guidance is relevant before confirmation,
+              // not after the Driver has confirmed completed work.
+              if (detail.status == 'awaiting_driver_confirmation')
+                Text(
+                  'If the amount is incorrect, contact the garage and ask '
+                  'for a correction before confirming the completed work.',
+                  // Preserve the existing widget key for pre-confirmation tests.
+                  key: Key('driver_request_charge_revision_${detail.id}'),
+                ),
             ] else
               const Text(
                 'This historical job has no recorded charge. '
@@ -1098,10 +1234,47 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
           if (detail.isCompletedAwaitingPayment) ...[
             const SizedBox(height: 8),
             const Text(
-              'The service work has been confirmed, but payment is still '
-              'pending. Online payment will be available in a later phase. '
-              'You cannot start another assistance request until payment is resolved.',
+              'The service is confirmed, but payment has not been verified. '
+              'You cannot start another assistance request until payment is settled.',
               key: Key('driver_request_payment_pending'),
+            ),
+            if (detail.canStartCheckout) ...[
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                key: const Key('driver_request_pay_button'),
+                onPressed:
+                    _cardInteractionBusy ||
+                        _confirmation != null ||
+                        _detailError != null ||
+                        _selectedId != detail.id
+                    ? null
+                    : () => unawaited(_openPayment(detail)),
+                icon: _startingCheckout
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.lock_outline),
+                label: Text(
+                  _startingCheckout ? 'Opening checkout…' : 'Pay Securely',
+                ),
+              ),
+            ],
+          ],
+          if (detail.isNoCharge) ...[
+            const SizedBox(height: 8),
+            const Text(
+              'The confirmed service charge is LKR 0.00. '
+              'No online payment is needed.',
+            ),
+          ],
+          if (detail.status == 'completed' &&
+              detail.paymentStatus == 'unavailable') ...[
+            const SizedBox(height: 8),
+            const Text(
+              'This historical request has no charge available for '
+              'online payment. Please contact an administrator.',
             ),
           ],
           const SizedBox(height: 12),

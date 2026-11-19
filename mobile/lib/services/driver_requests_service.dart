@@ -222,6 +222,7 @@ class DriverRequestInfo {
     required this.provider,
     required this.paymentEligible,
     required this.history,
+    this.paymentStatus,
     this.breakdownPlaceLabel,
     this.finalServiceCharge,
     this.serviceChargeCurrency,
@@ -248,6 +249,8 @@ class DriverRequestInfo {
   final DateTime? requestedAt;
   final DriverRequestProvider? provider;
   final bool paymentEligible;
+  /// From the authenticated backend; optional for old test fixtures.
+  final String? paymentStatus;
   final List<DriverRequestEvent> history;
 
   /// Server-recorded decimal string; never calculate the payable amount
@@ -279,7 +282,17 @@ class DriverRequestInfo {
       status == 'awaiting_driver_confirmation' && provider != null;
 
   bool get isCompletedAwaitingPayment =>
-      status == 'completed' && paymentEligible;
+      status == 'completed' && paymentEligible &&
+      paymentStatus != 'paid' && paymentStatus != 'no_charge';
+
+  bool get isPaid => status == 'completed' && paymentStatus == 'paid';
+
+  bool get isNoCharge =>
+      status == 'completed' && paymentStatus == 'no_charge';
+
+  bool get canStartCheckout =>
+      isCompletedAwaitingPayment && hasRecordedCharge &&
+      finalServiceCharge != '0.00';
 
   String get assistanceLabel => switch (assistanceType) {
     'assessment' => 'Roadside assistance',
@@ -321,6 +334,27 @@ class DriverRequestsService {
       return b.id.compareTo(a.id);
     });
     return List<DriverRequestInfo>.unmodifiable(requests);
+  }
+
+  /// Creates/reuses a server-priced Stripe TEST Checkout session.
+  /// The app never sends an amount, and never treats a browser return as paid.
+  Future<Uri> createCheckout(int requestId) async {
+    if (requestId <= 0) {
+      throw const ApiException('Invalid service request.');
+    }
+    final response = await _api.post(ApiConfig.paymentCheckoutEndpoint(requestId));
+    final root = _map(response.data);
+    final url = root?['checkout_url'];
+    if (response.statusCode != 200 || url is! String) {
+      throw const ApiException('Checkout was not confirmed by the server.');
+    }
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.scheme != 'https' ||
+        uri.host != 'checkout.stripe.com' ||
+        root?['payment_status'] != 'pending') {
+      throw const ApiException('The payment checkout link was invalid.');
+    }
+    return uri;
   }
 
   Future<DriverRequestInfo> requestDetail(int id) async {
@@ -449,6 +483,15 @@ class DriverRequestsService {
     final historyData = row?['status_history'];
     final assistanceType = row?['assistance_type'];
     final eligible = row?['payment_eligible'];
+    final rawPaymentStatus = row?['payment_status'];
+    if (rawPaymentStatus != null &&
+        (rawPaymentStatus is! String ||
+            !{'pending', 'paid', 'no_charge', 'unavailable'}.contains(rawPaymentStatus) ||
+            (status != 'completed' && rawPaymentStatus != 'unavailable') ||
+            (rawPaymentStatus == 'paid' && eligible == true) ||
+            (rawPaymentStatus == 'no_charge' && eligible == true))) {
+      throw const ApiException('The payment status could not be verified.');
+    }
 
     final chargeValue = row?['final_service_charge'];
     final rawRevision = row?['service_charge_revision'];
@@ -600,6 +643,7 @@ class DriverRequestsService {
       requestedAt: _date(row?['requested_at']),
       provider: provider,
       paymentEligible: eligible,
+      paymentStatus: rawPaymentStatus as String?,
       finalServiceCharge: charge,
       serviceChargeCurrency: currency,
       serviceChargeRevision: revision,

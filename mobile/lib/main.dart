@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:app_links/app_links.dart';
 
 import 'config/app_theme.dart';
 import 'screens/admin/admin_info_screen.dart';
@@ -23,6 +24,7 @@ import 'services/auth_service.dart';
 import 'services/profile_image_picker.dart';
 import 'services/profile_service.dart';
 import 'services/provider_workflow_service.dart';
+import 'services/payment_return_links.dart';
 import 'services/session_token_coordinator.dart';
 import 'services/token_storage_service.dart';
 import 'services/vehicle_service.dart';
@@ -30,6 +32,16 @@ import 'state/session_controller.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Android browser return links are navigation hints, not proof of payment.
+  // app_links delivers both cold-start and resumed-app links.
+  final paymentReturnLinks = PaymentReturnLinks();
+  AppLinks().uriLinkStream.listen(
+    paymentReturnLinks.onUri,
+    onError: (Object error, StackTrace stack) {
+      // Manual My Requests navigation remains available on plugin failure.
+    },
+  );
 
   const tokenStorage = TokenStorageService();
   final apiClient = ApiClient(tokenStorage);
@@ -64,6 +76,9 @@ void main() {
         Provider<AssistanceService>.value(value: assistanceService),
         Provider<DriverLocationService>.value(value: driverLocationService),
         Provider<DriverRequestsService>.value(value: driverRequestsService),
+        ChangeNotifierProvider<PaymentReturnLinks>.value(
+          value: paymentReturnLinks,
+        ),
         Provider<ProviderWorkflowService>.value(value: providerWorkflowService),
         ChangeNotifierProvider<SessionController>(
           create: (_) => sessionController,
@@ -483,6 +498,44 @@ class _DriverNavigationShell extends StatefulWidget {
 
 class _DriverNavigationShellState extends State<_DriverNavigationShell> {
   final ScrollController _scrollController = ScrollController();
+  PaymentReturnLinks? _paymentReturnLinks;
+  int? _returnedRequestId;
+  int _returnRevision = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      // Nullable provider allows existing isolated Flutter widget tests.
+      _paymentReturnLinks = context.read<PaymentReturnLinks?>();
+      _paymentReturnLinks?.addListener(_onPaymentReturn);
+      _onPaymentReturn();
+    });
+  }
+
+  void _onPaymentReturn() {
+    final link = _paymentReturnLinks;
+    final id = link?.pendingRequestId;
+    if (!mounted || id == null || _requestsActionBusy) return;
+    final session = context.read<SessionController>();
+    if (!session.isProfileAccountScopeCurrent(widget.scope) ||
+        session.currentUser?.role != 'driver' ||
+        session.isLoggingOut) {
+      return;
+    }
+    link!.consume(id);
+    setState(() {
+      _destination = _DriverDestination.requests;
+      _returnedRequestId = id;
+      _returnRevision++;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scrollController.hasClients) {
+        _scrollController.jumpTo(0);
+      }
+    });
+  }
 
   _DriverDestination _destination = _DriverDestination.home;
   bool _diagnosticsOpened = false;
@@ -584,6 +637,8 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
 
                 _DriverDestination.requests => MyRequestsScreen(
                   key: ObjectKey(widget.scope),
+                  returnRequestId: _returnedRequestId,
+                  returnRequestRevision: _returnRevision,
                   service: context.read<DriverRequestsService>(),
                   isSessionCurrent: () =>
                       session.isProfileAccountScopeCurrent(widget.scope) &&
@@ -596,6 +651,11 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
                   onActionBusyChanged: (busy) {
                     if (mounted && _requestsActionBusy != busy) {
                       setState(() => _requestsActionBusy = busy);
+                      if (!busy) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) _onPaymentReturn();
+                        });
+                      }
                     }
                   },
                 ),
@@ -615,6 +675,7 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
 
   @override
   void dispose() {
+    _paymentReturnLinks?.removeListener(_onPaymentReturn);
     _scrollController.dispose();
     super.dispose();
   }

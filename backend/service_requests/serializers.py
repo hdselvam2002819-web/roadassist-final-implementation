@@ -304,6 +304,7 @@ class ServiceRequestSerializer(serializers.ModelSerializer):
         read_only=True,
     )
     payment_eligible = serializers.SerializerMethodField()
+    payment_status = serializers.SerializerMethodField()
     matching = serializers.SerializerMethodField()
     final_service_charge = serializers.DecimalField(
         max_digits=10,
@@ -340,6 +341,7 @@ class ServiceRequestSerializer(serializers.ModelSerializer):
             "status_display",
             "accepted_provider",
             "payment_eligible",
+            "payment_status",
             "final_service_charge",
             "service_charge_currency",
             "service_charge_revision",
@@ -359,7 +361,15 @@ class ServiceRequestSerializer(serializers.ModelSerializer):
         return bool(
             obj.status == ServiceRequest.Status.COMPLETED
             and obj.accepted_provider_id is not None
+            and obj.final_service_charge is not None
+            and obj.final_service_charge > 0
+            and self.get_payment_status(obj) == "pending"
         )
+
+    def get_payment_status(self, obj):
+        from payments.services import payment_status_for_request
+
+        return payment_status_for_request(obj)
 
     def get_matching(self, obj):
         return matching_state(obj)
@@ -449,6 +459,7 @@ class ProviderAssignedServiceRequestSerializer(serializers.ModelSerializer):
         read_only=True,
     )
     payment_eligible = serializers.SerializerMethodField()
+    payment_status = serializers.SerializerMethodField()
     final_service_charge = serializers.DecimalField(
         max_digits=10,
         decimal_places=2,
@@ -485,6 +496,7 @@ class ProviderAssignedServiceRequestSerializer(serializers.ModelSerializer):
             "status",
             "status_display",
             "payment_eligible",
+            "payment_status",
             "final_service_charge",
             "service_charge_currency",
             "service_charge_revision",
@@ -501,7 +513,15 @@ class ProviderAssignedServiceRequestSerializer(serializers.ModelSerializer):
         return bool(
             obj.status == ServiceRequest.Status.COMPLETED
             and obj.accepted_provider_id is not None
+            and obj.final_service_charge is not None
+            and obj.final_service_charge > 0
+            and self.get_payment_status(obj) == "pending"
         )
+
+    def get_payment_status(self, obj):
+        from payments.services import payment_status_for_request
+
+        return payment_status_for_request(obj)
 
 
 class ProviderStatusUpdateSerializer(serializers.Serializer):

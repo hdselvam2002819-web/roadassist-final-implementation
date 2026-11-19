@@ -295,6 +295,7 @@ void main() {
         id: 74,
         status: 'completed',
         statusLabel: 'Completed',
+        paymentStatus: 'pending',
         vehicle: 'Toyota Corolla',
         category: 'Starting and battery',
         issueDescription: 'Car will not start',
@@ -334,8 +335,8 @@ void main() {
     await tester.tap(find.text('Done (1)'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Assigned job · Payment pending'), findsOneWidget);
-    expect(find.textContaining('Payment is pending'), findsOneWidget);
+    expect(find.text('Completed · Payment pending'), findsOneWidget);
+    expect(find.textContaining('still pending verification'), findsOneWidget);
     expect(find.byKey(const Key('provider_call_driver_74')), findsOneWidget);
   });
 

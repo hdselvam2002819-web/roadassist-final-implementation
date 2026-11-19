@@ -36,6 +36,7 @@ urlpatterns = [
     path('api/diagnostics/', include('diagnostics.urls')),
     path('api/providers/', include('providers.urls')),
     path('api/service-requests/',include('service_requests.urls')),
+    path('api/payments/', include('payments.urls')),
 ]
 
 if settings.DEBUG:

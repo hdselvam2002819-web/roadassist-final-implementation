@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Return to RoadAssist</title>
+<style>
+  body { font: 17px system-ui, sans-serif; background: #f5f8fa;
+    color: #17252b; max-width: 520px; margin: 0 auto; padding: 12vh 24px 30px; }
+  h1 {font-size: 27px; line-height: 1.25;}
+  p {line-height: 1.6;}
+  a.button {display: block; background: #006e7c; color: white;
+    text-align: center; text-decoration: none; border-radius: 12px;
+    padding: 15px; font-weight: 600; margin: 24px 0;}
+  a.button[hidden] {display: none;}
+</style>
+</head>
+<body>
+<h1>Return to RoadAssist</h1>
+<p>Open RoadAssist to view the current payment status for your assistance request.</p>
+<a id="open-app" class="button" hidden>Open RoadAssist</a>
+<p id="fallback">If your app does not open, switch to RoadAssist and open <strong>My Requests</strong>.</p>
+<p>Only RoadAssist verifies the payment result. Closing this browser page does not change payment status.</p>
+<script>
+(function () {
+  const ids = new URLSearchParams(window.location.search).getAll('request_id');
+  if (ids.length !== 1 || !/^[1-9][0-9]{0,9}$/.test(ids[0])) return;
+  const id = Number(ids[0]);
+  if (!Number.isSafeInteger(id) || id > 2147483647) return;
+  const deeplink = 'roadassist://payment-return?request_id=' + encodeURIComponent(String(id));
+  const button = document.getElementById('open-app');
+  button.href = deeplink;
+  button.hidden = false;
+  // Browser restrictions may block automatic launches. This link gives the
+  // user a clear tap-based fallback on Android browsers that require a gesture.
+  if (document.visibilityState === 'visible') {
+    window.setTimeout(function () { window.location.href = deeplink; }, 400);
+  }
+})();
+</script>
+</body>
+</html>
