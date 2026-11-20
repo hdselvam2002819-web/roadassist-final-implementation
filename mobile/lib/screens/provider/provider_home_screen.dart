@@ -8,6 +8,7 @@ import 'provider_business_location_picker.dart';
 import 'provider_capability_editor.dart';
 import '../../widgets/request_guidance.dart';
 import '../../widgets/request_profile_photo.dart';
+import '../../widgets/breakdown_location_panel.dart';
 import '../../services/breakdown_maps_launcher.dart';
 import '../../services/phone_dialer.dart';
 
@@ -1014,8 +1015,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
           ? 'Activate this capability?'
           : 'Deactivate this capability?',
       explanation: enabled
-          ? 'Only activate a service your garage can genuinely provide. '
-                'Activating it does not turn garage availability on automatically.'
+          ? 'Only activate services you can provide. '
+                'This does not turn garage availability on.'
           : 'This stops declaring the capability for new matching offers. '
                 'Previously accepted jobs remain your responsibility.',
       yesLabel: enabled ? 'Activate' : 'Deactivate',
@@ -1060,7 +1061,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
           contentPadding: EdgeInsets.zero,
           title: Text(isOn ? 'Available for offers' : 'Not available'),
           subtitle: const Text(
-            'Turning OFF stops new offers. Accepted jobs are unaffected.',
+            'OFF stops new offers. Accepted jobs remain active.',
           ),
           value: isOn,
           onChanged: _busy || awaitingReconciliation || (!isOn && !canEnable)
@@ -1227,33 +1228,26 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
           ],
           _field('Business active', business.isActive ? 'Yes' : 'No'),
           if (business.hasLocation) ...[
-            const Text(
-              'Fixed garage location',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 3),
-            Text(
-              business.locationLabel.trim().isEmpty
-                  ? 'Saved map pin (no landmark name yet)'
+            BreakdownLocationPanel(
+              title: 'Garage location',
+              location: business.locationLabel.trim().isEmpty
+                  ? 'Saved pin (place name unavailable)'
                   : business.locationLabel,
-              key: const Key('provider_saved_location_label'),
-              style: Theme.of(context).textTheme.bodyLarge,
+              locationKey: const Key('provider_saved_location_label'),
             ),
-            const SizedBox(height: 3),
+            const SizedBox(height: 6),
             Text(
               'GPS: ${business.latitude!.toStringAsFixed(6)}, '
               '${business.longitude!.toStringAsFixed(6)}',
               key: const Key('provider_saved_location_coordinates'),
               style: Theme.of(context).textTheme.bodySmall,
             ),
-            const SizedBox(height: 3),
-            Text(
-              'Location selected on map',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
             const SizedBox(height: 10),
           ] else
-            _field('Fixed garage location', 'Not selected'),
+            const BreakdownLocationPanel(
+              title: 'Garage location',
+              location: 'Not selected',
+            ),
           OutlinedButton.icon(
             key: const Key('provider_edit_location_button'),
             onPressed: _busy
@@ -1415,26 +1409,92 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       if (job.issueDescription.trim().isNotEmpty)
         _field('Reported problem', job.issueDescription),
       if (distanceKm != null) _field('Distance at matching', '$distanceKm km'),
+      if (!assigned) _urgencyField(job.urgency),
       if (assigned && job.safetyWarning.trim().isNotEmpty)
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(
-              Icons.warning_amber_outlined,
-              size: 18,
-              color: Theme.of(context).colorScheme.error,
-            ),
-            const SizedBox(width: 8),
-            const Expanded(
-              child: Text(
-                'Safety information available. Read it before starting work.',
-              ),
-            ),
-          ],
+        RequestGuidance(
+          title: 'Safety guidance',
+          fullText: job.safetyWarning,
+          safety: true,
+          important:
+              job.urgency.toLowerCase() == 'high' ||
+              job.urgency.toLowerCase() == 'emergency',
+          expansionKey: Key('provider_full_warning_${job.id}'),
         ),
       if (assigned) ...[const SizedBox(height: 10), _driverIdentity(job)],
     ],
   );
+
+  // Urgency is not a payment or job status. Keep text and color together,
+  // including for users who cannot distinguish colors.
+  Widget _urgencyField(String? value) {
+    final urgency = (value ?? '').trim();
+    final normalized = urgency.toLowerCase();
+    final (Color background, Color border, Color foreground, IconData icon) =
+        switch (normalized) {
+          'emergency' || 'high' => (
+            const Color(0xFFFCE4E7),
+            const Color(0xFFE3A1AC),
+            const Color(0xFF92243C),
+            Icons.warning_amber_rounded,
+          ),
+          'medium' => (
+            const Color(0xFFFFEFD0),
+            const Color(0xFFE2BD73),
+            const Color(0xFF775014),
+            Icons.schedule_outlined,
+          ),
+          'low' => (
+            const Color(0xFFE1F5E9),
+            const Color(0xFF97CBAA),
+            const Color(0xFF24643F),
+            Icons.info_outline,
+          ),
+          _ => (
+            const Color(0xFFE4F1FC),
+            const Color(0xFF9BC3DB),
+            const Color(0xFF255D80),
+            Icons.info_outline,
+          ),
+        };
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Urgency', style: TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 5),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: background,
+                border: Border.all(color: border),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                child: Wrap(
+                  spacing: 7,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Icon(icon, color: foreground, size: 18),
+                    Text(
+                      urgency.isEmpty ? 'Not recorded' : urgency,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: foreground,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _jobInfo(
     ProviderJob job, {
@@ -1454,24 +1514,19 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         fullText: job.recommendedAction,
         expansionKey: Key('provider_full_action_${job.id}'),
       ),
-      if (job.safetyWarning.trim().isNotEmpty)
-        RequestGuidance(
-          title: 'Safety guidance',
-          fullText: job.safetyWarning,
-          safety: true,
-          important:
-              job.urgency.toLowerCase() == 'high' ||
-              job.urgency.toLowerCase() == 'emergency',
-          expansionKey: Key('provider_full_warning_${job.id}'),
-        ),
-      _field('Urgency', job.urgency),
+      // The assigned-job summary already presents every safety warning
+      // before any progression button; do not duplicate it in details.
+      _urgencyField(job.urgency),
       _field('Assistance', switch (job.assistanceType) {
         'assessment' => 'Roadside assistance',
         'recovery' => 'Recovery / towing',
         _ => 'Not recorded',
       }),
       if (assigned) ...[
-        _field('Breakdown location', job.place),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: BreakdownLocationPanel(location: job.place),
+        ),
         _field('Landmark', job.breakdownAddress),
         if (job.driverNotes.trim().isNotEmpty)
           _field('Driver notes', job.driverNotes),
@@ -1558,17 +1613,14 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     }
     if (_offers.isEmpty) {
       return _section('Incoming offers', [
-        const Text(
-          'No pending offers. This screen checks for new offers automatically.',
-        ),
+        const Text('No new offers. We’ll check again automatically.'),
       ]);
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const Text(
-          'Offers are not accepted jobs. Driver contact details '
-          'are available only after acceptance.',
+          'Driver contact details appear after acceptance.',
         ),
         const SizedBox(height: 12),
         for (final offer in _offers)
@@ -1594,7 +1646,6 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
             ),
             if (_expandedOfferIds.contains(offer.matchId)) ...[
               const SizedBox(height: 12),
-              _field('Urgency', offer.job.urgency),
               _field('Assistance', switch (offer.job.assistanceType) {
                 'assessment' => 'Roadside assistance',
                 'recovery' => 'Recovery / towing',
@@ -1637,6 +1688,81 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     );
   }
 
+  // Visual-only status badges. Server job/payment states remain authoritative.
+  Widget _jobStatusBadge(ProviderJob job) {
+    final label = job.status == 'completed'
+        ? _completedPaymentLabel(job)
+        : job.statusLabel;
+    final (Color background, Color border, Color textColor, IconData icon) =
+        job.status == 'completed'
+        ? switch (job.paymentStatus) {
+            'paid' => (
+              const Color(0xFFDFF5E5),
+              const Color(0xFF9ACCA9),
+              const Color(0xFF1B653B),
+              Icons.check_circle_outline,
+            ),
+            'pending' => (
+              const Color(0xFFFFEED0),
+              const Color(0xFFE1B666),
+              const Color(0xFF805112),
+              Icons.schedule_outlined,
+            ),
+            'no_charge' => (
+              const Color(0xFFE3F4EF),
+              const Color(0xFF93C3B5),
+              const Color(0xFF236859),
+              Icons.task_alt_outlined,
+            ),
+            _ => (
+              const Color(0xFFF3EBFF),
+              const Color(0xFFB9A7D4),
+              const Color(0xFF5B437C),
+              Icons.info_outline,
+            ),
+          }
+        : (job.status == 'awaiting_driver_confirmation'
+            ? (
+                const Color(0xFFFFEED0),
+                const Color(0xFFE1B666),
+                const Color(0xFF805112),
+                Icons.schedule_outlined,
+              )
+            : (
+                const Color(0xFFDDF0FF),
+                const Color(0xFF92BDE2),
+                const Color(0xFF225D90),
+                Icons.local_shipping_outlined,
+              ));
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: Container(
+        key: Key('provider_job_status_badge_${job.id}'),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: background,
+          border: Border.all(color: border),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Wrap(
+          spacing: 7,
+          runSpacing: 3,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Icon(icon, color: textColor, size: 18),
+            Text(
+              label,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                color: textColor,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   String _completedPaymentLabel(ProviderJob job) => switch (job.paymentStatus) {
     'paid' => 'Payment verified',
     'pending' => 'Payment pending',
@@ -1665,8 +1791,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       return _section(completed ? 'Completed jobs' : 'Active jobs', [
         Text(
           completed
-              ? 'No completed jobs in the current server result.'
-              : 'No active jobs yet. Accepted offers appear here.',
+              ? 'No completed jobs yet.'
+              : 'No active jobs. Accepted offers will appear here.',
         ),
       ]);
     }
@@ -1674,18 +1800,15 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (!completed) ...[
-          const Text(
-            'A garage can manage several accepted jobs. '
-            'Each job has its own progress and completion charge.',
-          ),
+          const Text('Update progress for accepted jobs.'),
           const SizedBox(height: 12),
         ],
         for (final job in jobs)
           _section(
-            job.status == 'completed'
-                ? 'Completed · ${_completedPaymentLabel(job)}'
-                : 'Assigned job · ${job.statusLabel}',
+            job.status == 'completed' ? 'Completed job' : 'Assigned job',
             [
+              _jobStatusBadge(job),
+              const SizedBox(height: 12),
               if (completed && job.paymentStatus == 'paid') ...[
                 // Keep verified paid jobs compact. Full read-only details
                 // remain available when the operator expands this card.
@@ -1748,8 +1871,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               ],
               if (job.status == 'awaiting_driver_confirmation') ...[
                 const Text(
-                  'Waiting for Driver confirmation of the latest '
-                  'work summary and charge. Do not treat this as paid.',
+                  'Waiting for Driver to confirm the charge and work summary. '
+                  'Payment is not verified.',
                 ),
                 const SizedBox(height: 8),
                 OutlinedButton.icon(
@@ -1769,20 +1892,17 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                 _field('Payment status', _completedPaymentLabel(job)),
                 if (job.paymentStatus == 'pending')
                   const Text(
-                    'The Driver confirmed the service work. Payment is '
-                    'still pending verification. The recorded service charge '
-                    'is locked.',
+                    'Driver confirmed the work. Payment is still pending verification. '
+                    'The service charge is locked.',
                   )
                 else if (job.paymentStatus == 'no_charge')
                   const Text(
-                    'The confirmed service requires no online payment. '
-                    'The recorded service charge is locked.',
+                    'No online payment is required. The service charge is locked.',
                   )
                 else
                   const Text(
-                    'The payment status is unavailable. Check the latest '
-                    'server records or contact an administrator. Do not '
-                    'assume this job has been paid.',
+                    'Payment status unavailable. Verify with the server or an '
+                    'administrator before treating this as paid.',
                   ),
               ] else if (job.nextStatus != null) ...[
                 FilledButton.icon(
@@ -1894,38 +2014,28 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               _field('Specific fault area', item.faultAreaName),
             if (item.notes.trim().isNotEmpty)
               _field('Notes', item.notes.trim()),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    key: Key('provider_edit_capability_${item.id}'),
-                    onPressed:
-                        _busy ||
-                            _attempted.contains('edit-capability:${item.id}')
-                        ? null
-                        : () => unawaited(_editCapability(item)),
-                    icon: const Icon(Icons.edit_outlined),
-                    label: const Text('Edit'),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: SwitchListTile.adaptive(
-                    key: Key('provider_capability_active_${item.id}'),
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Active'),
-                    value: item.isActive,
-                    onChanged:
-                        _busy ||
-                            _attempted.contains(
-                              'capability:${item.id}:${item.isActive}',
-                            )
-                        ? null
-                        : (enabled) =>
-                              unawaited(_changeCapability(item, enabled)),
-                  ),
-                ),
-              ],
+            OutlinedButton.icon(
+              key: Key('provider_edit_capability_${item.id}'),
+              onPressed:
+                  _busy || _attempted.contains('edit-capability:${item.id}')
+                  ? null
+                  : () => unawaited(_editCapability(item)),
+              icon: const Icon(Icons.edit_outlined),
+              label: const Text('Edit service coverage'),
+            ),
+            SwitchListTile.adaptive(
+              key: Key('provider_capability_active_${item.id}'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Active'),
+              subtitle: const Text('Include in new matches'),
+              value: item.isActive,
+              onChanged:
+                  _busy ||
+                      _attempted.contains(
+                        'capability:${item.id}:${item.isActive}',
+                      )
+                  ? null
+                  : (enabled) => unawaited(_changeCapability(item, enabled)),
             ),
           ]),
       ],
@@ -1938,33 +2048,56 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     IconData icon, {
     required String keyName,
     required VoidCallback onTap,
+    required Color tileColor,
+    required Color accentColor,
   }) => Expanded(
     child: Card(
       clipBehavior: Clip.antiAlias,
+      margin: EdgeInsets.zero,
+      color: tileColor,
+      elevation: 3.5,
+      shadowColor: accentColor.withValues(alpha: 0.24),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(17),
+        side: BorderSide(color: accentColor.withValues(alpha: 0.27)),
+      ),
       child: InkWell(
         key: Key(keyName),
         onTap: _busy ? null : onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 16),
-          child: Column(
-            children: [
-              Icon(icon, color: Theme.of(context).colorScheme.primary),
-              const SizedBox(height: 8),
-              Text('$value', style: Theme.of(context).textTheme.headlineSmall),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Flexible(
-                    child: Text(
-                      label,
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.labelMedium,
-                    ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 126),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, color: accentColor, size: 26),
+                const SizedBox(height: 8),
+                Text(
+                  '$value',
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                    color: const Color(0xFF193B44),
                   ),
-                  const Icon(Icons.chevron_right, size: 16),
-                ],
-              ),
-            ],
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        label,
+                        textAlign: TextAlign.center,
+                        softWrap: true,
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          color: const Color(0xFF193B44),
+                        ),
+                      ),
+                    ),
+                    Icon(Icons.chevron_right, size: 16, color: accentColor),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1976,9 +2109,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     if (business == null) {
       return _section('Set up your garage', [
         const Text(
-          'Your Provider account is registered. To receive suitable '
-          'roadside assistance requests, complete the separate garage '
-          'business details and choose its location.',
+          'Add your garage details, location and services to get started.',
         ),
         const SizedBox(height: 12),
         FilledButton.icon(
@@ -2020,16 +2151,22 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                 Icons.markunread_mailbox_outlined,
                 keyName: 'provider_activity_new_offers_tile',
                 onTap: () => _openActivityDestination(1, jobsSection: 0),
+                tileColor: const Color(0xFFE1F1FF),
+                accentColor: const Color(0xFF236EAE),
               ),
+              const SizedBox(width: 12),
               _activityMetric(
                 'Active jobs',
                 activeJobs,
                 Icons.build_circle_outlined,
                 keyName: 'provider_activity_active_jobs_tile',
                 onTap: () => _openActivityDestination(1, jobsSection: 1),
+                tileColor: const Color(0xFFDDF7F5),
+                accentColor: const Color(0xFF0B716B),
               ),
             ],
           ),
+          const SizedBox(height: 12),
           Row(
             children: [
               _activityMetric(
@@ -2038,7 +2175,10 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                 Icons.task_alt_outlined,
                 keyName: 'provider_activity_completed_tile',
                 onTap: () => _openActivityDestination(1, jobsSection: 2),
+                tileColor: const Color(0xFFE1F8E9),
+                accentColor: const Color(0xFF24754D),
               ),
+              const SizedBox(width: 12),
               _activityMetric(
                 'Capabilities',
                 _capabilities.length,
@@ -2046,16 +2186,15 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                 keyName: 'provider_activity_capabilities_tile',
                 onTap: () =>
                     _openActivityDestination(2, focusCapabilities: true),
+                tileColor: const Color(0xFFF0EAFF),
+                accentColor: const Color(0xFF67519D),
               ),
             ],
           ),
         ]),
         if (_offers.isNotEmpty)
           _section('New requests need your attention', [
-            Text(
-              '${_offers.length} pending offer(s) to review. '
-              'Offers are not assigned jobs until accepted.',
-            ),
+            Text('${_offers.length} offer(s) ready to review.'),
             const SizedBox(height: 8),
             OutlinedButton(
               onPressed: _busy ? null : () => _navigateTo(1),
@@ -2112,10 +2251,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       if (_business == null)
         const Padding(
           padding: EdgeInsets.only(top: 10),
-          child: Text(
-            'Business setup is separate from your Provider account '
-            'and is required before receiving suitable matching offers.',
-          ),
+          child: Text('Complete your garage setup to receive matching offers.'),
         ),
     ],
   );
@@ -2140,17 +2276,23 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Icon(icon, color: theme.colorScheme.primary, size: 40),
-          const SizedBox(height: 14),
-          Semantics(
-            header: true,
-            child: Text(
-              title,
-              key: const Key('provider_home_heading'),
-              style: theme.textTheme.headlineMedium?.copyWith(
-                fontWeight: FontWeight.w700,
+          Row(
+            children: [
+              Icon(icon, color: theme.colorScheme.primary, size: 30),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  child: Text(
+                    title,
+                    key: const Key('provider_home_heading'),
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
           if (isHome && _business != null) ...[
             const SizedBox(height: 10),
@@ -2159,31 +2301,53 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   color: _business!.isVerified
-                      ? theme.colorScheme.secondaryContainer
-                      : theme.colorScheme.surfaceContainerHighest,
+                      ? const Color(0xFFD7F6E5)
+                      : const Color(0xFFFFF0D3),
+                  border: Border.all(
+                    color: _business!.isVerified
+                        ? const Color(0xFF70BD92)
+                        : const Color(0xFFD3A359),
+                    width: 1.25,
+                  ),
                   borderRadius: BorderRadius.circular(20),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x260B5D6B),
+                      blurRadius: 9,
+                      offset: Offset(0, 3),
+                    ),
+                  ],
                 ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
                     vertical: 7,
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+                  child: Wrap(
+                    spacing: 7,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Icon(
                         _business!.isVerified
                             ? Icons.verified_outlined
                             : Icons.schedule_outlined,
-                        size: 17,
+                        size: 18,
+                        color: _business!.isVerified
+                            ? const Color(0xFF12633F)
+                            : const Color(0xFF87571D),
                       ),
-                      const SizedBox(width: 7),
                       Text(
                         _business!.isVerified
                             ? 'Admin approved'
                             : 'Pending admin approval',
                         key: const Key('provider_admin_approval_status'),
-                        style: theme.textTheme.labelMedium,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: _business!.isVerified
+                              ? const Color(0xFF12633F)
+                              : const Color(0xFF87571D),
+                        ),
                       ),
                     ],
                   ),
@@ -2202,14 +2366,13 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
           const SizedBox(height: 16),
           // Automatic foreground reads keep Home/Jobs up to date. An
           // explicit read remains available only for error/reconciliation.
-          if (_loadError != null ||
-              _attempted.isNotEmpty ||
-              (_message?.contains('Refresh') ?? false))
+          // Recovery remains available regardless of how feedback is worded.
+          if (_loadError != null || _attempted.isNotEmpty || _message != null)
             OutlinedButton.icon(
               key: const Key('provider_refresh_button'),
               onPressed: _busy ? null : () => unawaited(_refresh()),
               icon: const Icon(Icons.refresh),
-              label: const Text('Check server state'),
+              label: const Text('Refresh status'),
             ),
           if (_loading) const LinearProgressIndicator(),
           if (_mutating)

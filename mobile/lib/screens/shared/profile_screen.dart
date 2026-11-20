@@ -14,9 +14,18 @@ import '../../services/profile_service.dart';
 import '../../state/session_controller.dart';
 
 class ProfileScreen extends StatefulWidget {
-  const ProfileScreen({required this.scope, super.key});
+  const ProfileScreen({
+    required this.scope,
+    this.onLogout,
+    this.logoutEnabled = true,
+    super.key,
+  });
 
   final ProfileAccountScope scope;
+  // The owning authenticated shell retains control of secure logout.
+  // An absent callback means standalone Profile widgets show no logout.
+  final VoidCallback? onLogout;
+  final bool logoutEnabled;
 
   @override
   State<ProfileScreen> createState() => _ProfileScreenState();
@@ -905,28 +914,40 @@ class _ProfileScreenState extends State<ProfileScreen>
           image: true,
           label: image == null ? 'Profile photo placeholder' : caption,
           child: ExcludeSemantics(
-            child: ClipOval(
-              child: SizedBox.square(
-                dimension: 112,
-                child: image == null
-                    ? ColoredBox(
-                        key: const Key('profile_avatar_placeholder'),
-                        color: colors.primaryContainer,
-                        child: Icon(
-                          Icons.person_outline,
-                          size: 48,
-                          color: colors.onPrimaryContainer,
+            child: Container(
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: Color(0x350B5D6B),
+                    blurRadius: 16,
+                    offset: Offset(0, 5),
+                  ),
+                ],
+              ),
+              child: ClipOval(
+                child: SizedBox.square(
+                  dimension: 112,
+                  child: image == null
+                      ? ColoredBox(
+                          key: const Key('profile_avatar_placeholder'),
+                          color: colors.primaryContainer,
+                          child: Icon(
+                            Icons.person_outline,
+                            size: 48,
+                            color: colors.onPrimaryContainer,
+                          ),
+                        )
+                      : RawImage(
+                          key: Key(
+                            hasDraft
+                                ? 'profile_photo_preview'
+                                : 'profile_saved_photo',
+                          ),
+                          image: image,
+                          fit: BoxFit.cover,
                         ),
-                      )
-                    : RawImage(
-                        key: Key(
-                          hasDraft
-                              ? 'profile_photo_preview'
-                              : 'profile_saved_photo',
-                        ),
-                        image: image,
-                        fit: BoxFit.cover,
-                      ),
+                ),
               ),
             ),
           ),
@@ -938,9 +959,9 @@ class _ProfileScreenState extends State<ProfileScreen>
         key: const Key('profile_photo_caption'),
         style: theme.textTheme.titleMedium,
       ),
-      const SizedBox(height: 8),
+      const SizedBox(height: 6),
       Text(
-        'JPG, PNG or WebP. Maximum file size: approximately 5 MB. '
+        'JPG, PNG or WebP · Up to 5 MB. '
         'Choosing a photo does not upload it.',
         style: theme.textTheme.bodyMedium?.copyWith(
           color: colors.onSurfaceVariant,
@@ -1204,14 +1225,9 @@ class _ProfileScreenState extends State<ProfileScreen>
               ),
             ),
           ),
-          const SizedBox(height: 8),
-          Text(
-            'Your RoadAssist account details.',
-            style: theme.textTheme.bodyLarge,
-          ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 16),
           _photoCard(context),
-          const SizedBox(height: 24),
+          const SizedBox(height: 18),
           _card(context, [
             Semantics(
               header: true,
@@ -1245,7 +1261,7 @@ class _ProfileScreenState extends State<ProfileScreen>
           ]),
           const SizedBox(height: 20),
           _button(
-            'Edit account details / Change email',
+            'Edit account',
             'profile_edit_account_button',
             _idle &&
                     !_mustReload &&
@@ -1256,6 +1272,8 @@ class _ProfileScreenState extends State<ProfileScreen>
                 : null,
             primary: true,
           ),
+          // The authenticated shell places Logout in the Profile app bar.
+          // Do not render a second, button-like Logout below account details.
         ],
       ),
     );

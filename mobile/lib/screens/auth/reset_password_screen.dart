@@ -590,7 +590,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     return PopScope<bool>(
       canPop: !_isBusy && _result == null,
       child: Scaffold(
+        backgroundColor: Colors.white,
         appBar: AppBar(
+          backgroundColor: Colors.white,
           title: const Text('RoadAssist'),
           leading: IconButton(
             onPressed: backAction,

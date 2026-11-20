@@ -8,8 +8,7 @@ class ConnectionTestScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final controller =
-        context.watch<BackendConnectionController>();
+    final controller = context.watch<BackendConnectionController>();
 
     final Color resultColor;
     final IconData resultIcon;
@@ -26,7 +25,9 @@ class ConnectionTestScreen extends StatelessWidget {
     }
 
     return Scaffold(
+      backgroundColor: Colors.white,
       appBar: AppBar(
+        backgroundColor: Colors.white,
         title: const Text('RoadAssist'),
       ),
       body: SafeArea(
@@ -34,9 +35,7 @@ class ConnectionTestScreen extends StatelessWidget {
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(
-                maxWidth: 520,
-              ),
+              constraints: const BoxConstraints(maxWidth: 520),
               child: Card(
                 child: Padding(
                   padding: const EdgeInsets.all(24),
@@ -46,19 +45,13 @@ class ConnectionTestScreen extends StatelessWidget {
                       Icon(
                         Icons.car_repair,
                         size: 68,
-                        color: Theme.of(context)
-                            .colorScheme
-                            .primary,
+                        color: Theme.of(context).colorScheme.primary,
                       ),
                       const SizedBox(height: 20),
                       Text(
                         'Backend Connection',
-                        style: Theme.of(context)
-                            .textTheme
-                            .headlineSmall
-                            ?.copyWith(
-                              fontWeight: FontWeight.bold,
-                            ),
+                        style: Theme.of(context).textTheme.headlineSmall
+                            ?.copyWith(fontWeight: FontWeight.bold),
                       ),
                       const SizedBox(height: 12),
                       const Text(
@@ -67,11 +60,7 @@ class ConnectionTestScreen extends StatelessWidget {
                         textAlign: TextAlign.center,
                       ),
                       const SizedBox(height: 28),
-                      Icon(
-                        resultIcon,
-                        color: resultColor,
-                        size: 36,
-                      ),
+                      Icon(resultIcon, color: resultColor, size: 36),
                       const SizedBox(height: 12),
                       Text(
                         controller.message,
@@ -90,8 +79,7 @@ class ConnectionTestScreen extends StatelessWidget {
                             ? const SizedBox(
                                 width: 20,
                                 height: 20,
-                                child:
-                                    CircularProgressIndicator(
+                                child: CircularProgressIndicator(
                                   strokeWidth: 2,
                                 ),
                               )

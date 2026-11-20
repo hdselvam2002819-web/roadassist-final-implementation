@@ -618,11 +618,11 @@ void main() {
         );
       } else {
         expect(
-          find.textContaining('Current RoadAssist policy'),
+          find.textContaining('A completed service still needs payment'),
           findsOneWidget,
         );
         expect(
-          find.textContaining('In-app payment is not available yet'),
+          find.textContaining('available payment options'),
           findsOneWidget,
         );
       }
@@ -1051,7 +1051,10 @@ void main() {
     second.release();
     await _settle(tester);
 
-    expect(find.textContaining('Current RoadAssist policy'), findsOneWidget);
+    expect(
+      find.textContaining('A completed service still needs payment'),
+      findsOneWidget,
+    );
     expect(_key('diagnostic_direct_not_submitted'), findsNothing);
     _expectEligibilityReads(h, 2);
     _expectNoAssistanceMutation(h);
@@ -1493,6 +1496,7 @@ void main() {
         await _openQuestions(tester, h);
 
         final panel = _key('diagnostic_safety_notice');
+        expect(tester.widget<Card>(panel).color, const Color(0xFFFFF2DA));
         expect(
           find.descendant(of: panel, matching: find.text(_notice)),
           findsOneWidget,
@@ -1655,7 +1659,15 @@ void main() {
         isA<FilledButton>(),
       );
 
+      // Finish the SnackBar entrance animation.
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // Allow the 3-second SnackBar duration to expire.
       await tester.pump(const Duration(seconds: 4));
+
+      // Finish the SnackBar dismissal animation.
+      await tester.pump(const Duration(milliseconds: 300));
+
       expect(_key('diagnostic_saved_feedback'), findsNothing);
       expect(h.adapter.assistanceRequests, 0);
 

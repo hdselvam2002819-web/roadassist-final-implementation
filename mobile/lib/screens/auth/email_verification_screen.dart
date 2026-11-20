@@ -515,7 +515,11 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('RoadAssist')),
+      backgroundColor: Colors.white,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        title: const Text('RoadAssist'),
+      ),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(

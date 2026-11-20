@@ -394,6 +394,11 @@ class _MyVehiclesScreenState extends State<MyVehiclesScreen>
     final colors = theme.colorScheme;
     final confirming = identical(_confirmation, vehicle);
     final canChange = !_busy && !_needsRefresh && _confirmation == null;
+    final IconData? vehicleIcon = switch (vehicle.vehicleType) {
+      'car' => Icons.directions_car_outlined,
+      'motorcycle' => Icons.two_wheeler_outlined,
+      _ => null,
+    };
 
     return Container(
       key: ValueKey('vehicle_${vehicle.id}'),
@@ -408,11 +413,30 @@ class _MyVehiclesScreenState extends State<MyVehiclesScreen>
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            vehicle.registrationNumber,
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  vehicle.registrationNumber,
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (vehicleIcon != null) ...[
+                const SizedBox(width: 12),
+                ExcludeSemantics(
+                  child: Icon(
+                    vehicleIcon,
+                    key: Key(
+                      'vehicle_type_icon_${vehicle.vehicleType}_${vehicle.id}',
+                    ),
+                    size: 26,
+                    color: const Color(0xFF0B5D6B),
+                  ),
+                ),
+              ],
+            ],
           ),
           const SizedBox(height: 8),
           Text('${vehicle.make} ${vehicle.model}'),
@@ -521,20 +545,27 @@ class _MyVehiclesScreenState extends State<MyVehiclesScreen>
               ),
             ),
           ),
-          const SizedBox(height: 12),
-          const Text(
-            'Manage vehicles for future breakdown reports. '
-            'Archiving keeps existing history.',
-          ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 10),
+          const Text('Add and manage vehicles. Archiving keeps past requests.'),
+          const SizedBox(height: 16),
           Wrap(
             spacing: 12,
             runSpacing: 12,
             children: [
-              _button(
-                'Add vehicle',
-                'vehicle_add_button',
-                !_busy && !_needsRefresh ? () => _openEditor(null) : null,
+              FilledButton.icon(
+                key: const Key('vehicle_add_button'),
+                onPressed: !_busy && !_needsRefresh
+                    ? () => _openEditor(null)
+                    : null,
+                icon: const Icon(Icons.add),
+                label: const Text('Add vehicle'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 52),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 14,
+                  ),
+                ),
               ),
             ],
           ),
@@ -575,7 +606,7 @@ class _MyVehiclesScreenState extends State<MyVehiclesScreen>
               ),
             ),
           ],
-          const SizedBox(height: 24),
+          const SizedBox(height: 20),
           Text(
             'Active Vehicles (${active.length})',
             style: theme.textTheme.titleLarge,
@@ -585,7 +616,7 @@ class _MyVehiclesScreenState extends State<MyVehiclesScreen>
             const Text('No active vehicles. Add one to get started.'),
           ],
           for (final vehicle in active) _vehicleCard(vehicle),
-          const SizedBox(height: 28),
+          const SizedBox(height: 24),
           Text(
             'Archived Vehicles (${archived.length})',
             style: theme.textTheme.titleLarge,

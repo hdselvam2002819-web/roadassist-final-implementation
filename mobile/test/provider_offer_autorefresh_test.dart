@@ -250,7 +250,9 @@ void main() {
       expect(find.text('Test Driver'), findsOneWidget);
       expect(find.text('0770000000'), findsOneWidget);
       expect(find.byKey(const Key('provider_call_driver_73')), findsOneWidget);
-      expect(guidance, findsNothing);
+      // Safety advice is visible before any job progression action.
+      expect(guidance, findsOneWidget);
+      expect(find.text('Do not drive until assessed.'), findsOneWidget);
 
       await tester.ensureVisible(toggle);
       await tester.tap(toggle);
@@ -278,7 +280,8 @@ void main() {
       await tester.ensureVisible(toggle);
       await tester.tap(toggle);
       await tester.pumpAndSettle();
-      expect(guidance, findsNothing);
+      expect(guidance, findsOneWidget);
+      expect(find.text('Do not drive until assessed.'), findsOneWidget);
       expect(find.byKey(const Key('provider_advance_job_73')), findsOneWidget);
       // The contact shortcut stays in the collapsed job summary.
       expect(find.byKey(const Key('provider_call_driver_73')), findsOneWidget);
@@ -335,7 +338,13 @@ void main() {
     await tester.tap(find.text('Done (1)'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Completed · Payment pending'), findsOneWidget);
+    expect(find.text('Completed job'), findsOneWidget);
+    final badge = find.byKey(const Key('provider_job_status_badge_74'));
+    expect(badge, findsOneWidget);
+    expect(
+      find.descendant(of: badge, matching: find.text('Payment pending')),
+      findsOneWidget,
+    );
     expect(find.textContaining('still pending verification'), findsOneWidget);
     expect(find.byKey(const Key('provider_call_driver_74')), findsOneWidget);
   });

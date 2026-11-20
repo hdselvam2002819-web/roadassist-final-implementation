@@ -341,7 +341,12 @@ void main() {
     expect(h.auth.requestedEmail, 'already.used@example.test');
     expect(h.auth.confirmations, 0);
     expect(find.byKey(const Key('account_confirm_email_code')), findsNothing);
-    expect(find.text('Current email: ${_driver.email}'), findsOneWidget);
+    expect(find.text('Current email'), findsOneWidget);
+    expect(find.text(_driver.email), findsOneWidget);
+    final currentEmail = tester
+        .widgetList<SelectableText>(find.byType(SelectableText))
+        .singleWhere((widget) => widget.data == _driver.email);
+    expect(currentEmail.style?.fontWeight, FontWeight.w700);
     expect(h.session.isAuthenticated, isTrue);
   });
 

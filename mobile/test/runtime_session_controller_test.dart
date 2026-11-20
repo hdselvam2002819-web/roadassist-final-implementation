@@ -502,7 +502,9 @@ void _expectDriverDestination() {
   expect(find.byKey(const Key('unsupported_account_content')), findsNothing);
 
   expect(find.byType(LoginScreen), findsNothing);
-  expect(find.byKey(const Key('authenticated_logout_button')), findsOneWidget);
+  // Driver/Provider Logout is available only after opening Profile.
+  expect(find.byKey(const Key('account_profile_button')), findsOneWidget);
+  expect(find.byKey(const Key('authenticated_logout_button')), findsNothing);
 }
 
 void _expectSignedOut(_Harness h) {

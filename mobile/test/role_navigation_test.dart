@@ -16,6 +16,8 @@ import 'package:roadassist_mobile/screens/shared/startup_screen.dart';
 import 'package:roadassist_mobile/services/api_client.dart';
 import 'package:roadassist_mobile/services/api_exception.dart';
 import 'package:roadassist_mobile/services/auth_service.dart';
+import 'package:roadassist_mobile/services/profile_image_picker.dart';
+import 'package:roadassist_mobile/services/profile_service.dart';
 import 'package:roadassist_mobile/services/session_token_coordinator.dart';
 import 'package:roadassist_mobile/services/token_storage_service.dart';
 import 'package:roadassist_mobile/state/session_controller.dart';
@@ -294,6 +296,13 @@ class _ObservedController extends SessionController {
 
   final void Function(Future<void>) observe;
 
+  // This fixture verifies role navigation and secure Logout, not the
+  // Profile screen's automatic account refresh. Opening Profile only to
+  // reach Logout must not start an unrelated Dio GET under FakeAsync.
+  // Dedicated profile tests continue covering the real refresh behavior.
+  @override
+  bool get canReloadProfile => false;
+
   @override
   Future<void> logout() {
     final operation = super.logout();
@@ -386,6 +395,12 @@ class _Fixture {
   Widget app({double textScale = 1}) {
     return MultiProvider(
       providers: [
+        // Match the production app's Profile dependencies. These fixtures
+        // remain offline and use a non-Android gallery picker.
+        createStartupGalleryPickerProvider(
+          createPicker: () => ProfileImagePicker(isAndroid: false),
+        ),
+        Provider<ProfileService>(create: (_) => ProfileService(api)),
         Provider<AuthService>.value(value: auth),
         ChangeNotifierProvider<SessionController>.value(value: session),
       ],
@@ -519,8 +534,13 @@ void _expectDestination(
 
   expect(find.byType(LoginScreen), findsNothing);
   expect(find.byType(StartupScreen), findsNothing);
-  expect(_logout, findsOneWidget);
-  expect(tester.widget<TextButton>(_logout).onPressed, isNotNull);
+  // Driver and Provider now expose logout only in their Profile tab.
+  if (role == 'driver' || role == 'provider') {
+    expect(_logout, findsNothing);
+  } else {
+    expect(_logout, findsOneWidget);
+    expect(tester.widget<TextButton>(_logout).onPressed, isNotNull);
+  }
 
   if (expectedType == null) {
     expect(
@@ -555,6 +575,11 @@ void _expectDestination(
 // A Logout tap now opens a confirmation dialog. Start secure logout only
 // after explicitly confirming; no cleanup is performed by the first tap.
 Future<void> _confirmLogout(WidgetTester tester) async {
+  if (_logout.evaluate().isEmpty) {
+    await tester.tap(find.byKey(const Key('account_profile_button')));
+    await tester.pump();
+  }
+  expect(_logout, findsOneWidget);
   await tester.ensureVisible(_logout);
   await tester.tap(_logout);
   await tester.pump();
@@ -597,6 +622,14 @@ void main() {
         await tester.pump();
 
         _expectDestination(tester, role, 'fictional_user_1');
+        expect(
+          find.byKey(const Key('role_header_chip_driver')),
+          role == 'driver' ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.byKey(const Key('role_header_chip_garage')),
+          role == 'provider' ? findsOneWidget : findsNothing,
+        );
         expect(f.session.currentUser?.role, role);
         expect(f.tokens.activeTokens?.validatedUserId, 1);
         expect(f.api.loginCalls, 1);
@@ -612,6 +645,41 @@ void main() {
           expect(find.byType(TextField), findsNothing);
           expect(find.byType(TextFormField), findsNothing);
         }
+      }, role: role);
+    });
+  }
+
+  for (final role in ['driver', 'provider']) {
+    testWidgets('$role shows Logout only in the Profile app bar', (
+      tester,
+    ) async {
+      await _withFixture(tester, (f) async {
+        expect(await f.login(), isTrue);
+        await tester.pump();
+        expect(_logout, findsNothing);
+        final roleChip = Key(
+          role == 'driver'
+              ? 'role_header_chip_driver'
+              : 'role_header_chip_garage',
+        );
+        expect(find.byKey(roleChip), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('account_profile_button')));
+        await tester.pump();
+        expect(_logout, findsOneWidget);
+        // The authenticated chip is hidden on Profile, not just relabeled.
+        expect(find.byKey(roleChip), findsNothing);
+        await tester.tap(find.byKey(const Key('account_home_button')));
+        await tester.pump();
+        expect(find.byKey(roleChip), findsOneWidget);
+        expect(_logout, findsNothing);
+        await tester.tap(find.byKey(const Key('account_profile_button')));
+        await tester.pump();
+        expect(_logout, findsOneWidget);
+        expect(
+          find.ancestor(of: _logout, matching: find.byType(AppBar)),
+          findsOneWidget,
+        );
       }, role: role);
     });
   }
@@ -868,19 +936,22 @@ void main() {
           try {
             await tester.pump();
 
-            expect(
-              tester.semantics.find(_logout),
-              isSemantics(
-                label: 'Logout',
-                isButton: true,
-                isEnabled: true,
-                hasTapAction: true,
-              ),
-            );
-
-            final size = tester.getSize(_logout);
-            expect(size.width, greaterThanOrEqualTo(48));
-            expect(size.height, greaterThanOrEqualTo(48));
+            if (role == 'driver' || role == 'provider') {
+              expect(_logout, findsNothing);
+            } else {
+              expect(
+                tester.semantics.find(_logout),
+                isSemantics(
+                  label: 'Logout',
+                  isButton: true,
+                  isEnabled: true,
+                  hasTapAction: true,
+                ),
+              );
+              final size = tester.getSize(_logout);
+              expect(size.width, greaterThanOrEqualTo(48));
+              expect(size.height, greaterThanOrEqualTo(48));
+            }
           } finally {
             semantics.dispose();
           }

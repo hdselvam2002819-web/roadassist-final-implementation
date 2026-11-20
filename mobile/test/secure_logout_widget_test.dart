@@ -18,6 +18,8 @@ import 'package:roadassist_mobile/screens/provider/provider_home_screen.dart';
 import 'package:roadassist_mobile/screens/shared/startup_screen.dart';
 import 'package:roadassist_mobile/services/api_client.dart';
 import 'package:roadassist_mobile/services/auth_service.dart';
+import 'package:roadassist_mobile/services/profile_image_picker.dart';
+import 'package:roadassist_mobile/services/profile_service.dart';
 import 'package:roadassist_mobile/services/session_token_coordinator.dart';
 import 'package:roadassist_mobile/services/token_storage_service.dart';
 import 'package:roadassist_mobile/state/session_controller.dart';
@@ -298,6 +300,15 @@ class _ObservedSessionController extends SessionController {
   int retryInvocations = 0;
   int loginInvocations = 0;
 
+  // This harness tests Logout, not Profile's automatic server refresh.
+  // Opening the Profile tab normally initiates a GET /me on the next frame.
+  // Under WidgetTester's FakeAsync clock that unrelated Dio request can
+  // leave a pending zero-duration timer after the logout test is disposed.
+  // Profile reload behavior is exercised by dedicated profile/session tests;
+  // leave production ProfileScreen and SessionController unchanged.
+  @override
+  bool get canReloadProfile => false;
+
   @override
   Future<void> logout() {
     logoutInvocations++;
@@ -549,6 +560,12 @@ class _Harness {
   Widget app({double textScale = 1}) {
     return MultiProvider(
       providers: [
+        // Match the production app's Profile dependencies. These fixtures
+        // remain offline and use a non-Android gallery picker.
+        createStartupGalleryPickerProvider(
+          createPicker: () => ProfileImagePicker(isAndroid: false),
+        ),
+        Provider<ProfileService>(create: (_) => ProfileService(api)),
         Provider<AuthService>.value(value: auth),
         ChangeNotifierProvider<SessionController>.value(value: session),
       ],
@@ -762,11 +779,20 @@ Future<void> _tapBackend(
   await tester.pump();
 }
 
+Future<void> _openProfileForLogout(WidgetTester tester) async {
+  if (_logout.evaluate().isEmpty) {
+    await tester.tap(find.byKey(const Key('account_profile_button')));
+    await tester.pump();
+  }
+  expect(_logout, findsOneWidget);
+}
+
 Future<void> _tapConfirmedLogoutBackend(
   WidgetTester tester,
   Future<void> Function() checkpoint,
 ) async {
   // Step 1: Tap Logout without starting authentication cleanup.
+  await _openProfileForLogout(tester);
   await tester.ensureVisible(_logout);
 
   await _real(tester, () async {
@@ -850,7 +876,7 @@ void _expectRoleDestination(String role) {
 
   expect(find.byType(LoginScreen), findsNothing);
   expect(find.byType(StartupScreen), findsNothing);
-  expect(_logout, findsOneWidget);
+  expect(_logout, findsNothing);
 }
 
 void _expectNoLoginNavigation() {
@@ -1057,6 +1083,9 @@ void main() {
 
             _expectRoleDestination(role);
             expect(find.text('Welcome, fictional_user_1'), findsOneWidget);
+            await _openProfileForLogout(tester);
+            await tester.ensureVisible(_logout);
+            await tester.pump();
             expect(find.text('Logout'), findsOneWidget);
 
             expect(
@@ -1093,6 +1122,7 @@ void main() {
       await _withHarness(
         tester,
         (h) async {
+          await _openProfileForLogout(tester);
           expect(_logout, findsOneWidget);
           expect(tester.takeException(), isNull);
 
@@ -1146,6 +1176,7 @@ void main() {
             h.pauseLogout = remote;
           });
 
+          await _openProfileForLogout(tester);
           final staleTap = tester.widget<TextButton>(_logout).onPressed!;
           final version = h.tokens.version;
 
@@ -1460,6 +1491,7 @@ void main() {
       tester,
     ) async {
       await _withHarness(tester, (h) async {
+        await _openProfileForLogout(tester);
         final staleLogout = tester.widget<TextButton>(_logout).onPressed!;
 
         late _Gate remote;
@@ -1505,7 +1537,7 @@ void main() {
 
         _expectRoleDestination('provider');
         expect(find.text('Welcome, fictional_user_2'), findsOneWidget);
-        expect(_logout, findsOneWidget);
+        expect(_logout, findsNothing);
         expect(_notice, findsNothing);
         expect(h.auth.remoteCalls.single.userId, 1);
 

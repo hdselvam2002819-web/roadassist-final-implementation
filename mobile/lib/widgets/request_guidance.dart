@@ -43,8 +43,14 @@ class RequestGuidance extends StatelessWidget {
     // Keep every original sentence available without repeating the preview
     // as a dense expanded paragraph.
     final allPoints = requestGuidancePreview(message, maxPoints: 9999);
-    final points = allPoints.take(2).toList(growable: false);
-    final remainingPoints = allPoints.skip(2).toList(growable: false);
+    // Safety-critical guidance is never hidden behind an expansion control.
+    // Non-safety explanatory guidance remains compact and expandable.
+    final points = safety
+        ? allPoints
+        : allPoints.take(2).toList(growable: false);
+    final remainingPoints = safety
+        ? const <String>[]
+        : allPoints.skip(2).toList(growable: false);
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
       child: Column(
@@ -98,9 +104,7 @@ class RequestGuidance extends StatelessWidget {
               initiallyExpanded: false,
               tilePadding: EdgeInsets.zero,
               childrenPadding: const EdgeInsets.only(bottom: 8),
-              title: Text(
-                safety ? 'Read remaining safety advice' : 'More guidance',
-              ),
+              title: Text('More guidance'),
               children: [
                 for (final point in remainingPoints)
                   Padding(

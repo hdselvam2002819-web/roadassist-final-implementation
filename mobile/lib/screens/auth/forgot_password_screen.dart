@@ -228,7 +228,9 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     return PopScope<bool>(
       canPop: !_isBusy,
       child: Scaffold(
+        backgroundColor: Colors.white,
         appBar: AppBar(
+          backgroundColor: Colors.white,
           title: const Text('RoadAssist'),
           leading: IconButton(
             onPressed: _isBusy ? null : _returnToSignIn,
@@ -346,13 +348,14 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                         ),
                       ),
                       const SizedBox(height: 8),
-                      TextButton(
-                        key: const Key(
-                          'forgot_password_existing_details_button',
+                      if (_informationMessage == null)
+                        TextButton(
+                          key: const Key(
+                            'forgot_password_existing_details_button',
+                          ),
+                          onPressed: _isBusy ? null : _openResetDetails,
+                          child: const Text('Already have reset details?'),
                         ),
-                        onPressed: _isBusy ? null : _openResetDetails,
-                        child: const Text('Already have reset details?'),
-                      ),
                       const SizedBox(height: 12),
                       TextButton.icon(
                         key: const Key('forgot_password_back_button'),

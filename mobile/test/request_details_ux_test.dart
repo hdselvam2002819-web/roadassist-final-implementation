@@ -64,7 +64,7 @@ void main() {
     expect(requestGuidancePreview(warning).first, 'Do not drive the car.');
   });
 
-  testWidgets('Guidance shows preview and expands full authoritative text', (
+  testWidgets('All safety guidance is visible without expanding', (
     tester,
   ) async {
     const original =
@@ -83,15 +83,37 @@ void main() {
         ),
       ),
     );
-    expect(find.text('Read remaining safety advice'), findsOneWidget);
+    expect(find.text('Read remaining safety advice'), findsNothing);
+    expect(find.byType(ExpansionTile), findsNothing);
     expect(find.text('Do not drive the car.'), findsOneWidget);
-    await tester.tap(find.text('Read remaining safety advice'));
-    await tester.pumpAndSettle();
     expect(find.text('Stop if you notice smoke.'), findsOneWidget);
     expect(
       find.text('Contact emergency services if there is immediate danger.'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('Non-safety guidance keeps optional details expandable', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: RequestGuidance(
+              title: 'Suggested next steps',
+              fullText: 'Assess the car. Check the battery. Ask for recovery if needed.',
+              expansionKey: Key('more_actions'),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('More guidance'), findsOneWidget);
+    expect(find.text('Ask for recovery if needed.'), findsNothing);
+    await tester.tap(find.text('More guidance'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ask for recovery if needed.'), findsOneWidget);
   });
 
   testWidgets('Two-sentence guidance does not repeat the same paragraph', (

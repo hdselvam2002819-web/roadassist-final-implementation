@@ -431,7 +431,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final isFormLocked = _isSubmitting || _registrationCompleted;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('RoadAssist')),
+      backgroundColor: Colors.white,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        title: const Text('RoadAssist'),
+      ),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(

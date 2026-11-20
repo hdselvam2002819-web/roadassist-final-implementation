@@ -149,10 +149,7 @@ void main() {
 
     expect(find.text('Fixture searched place'), findsOneWidget);
     expect(find.textContaining('6.914000, 79.965000'), findsNothing);
-    expect(
-      find.text('Additional landmark (driver-entered): Near the entrance.'),
-      findsOneWidget,
-    );
+    expect(find.text('Landmark: Near the entrance.'), findsOneWidget);
 
     await _tap(tester, 'assistance_edit_location');
     final reopened = tester.widget<BreakdownLocationPicker>(
@@ -269,10 +266,7 @@ void main() {
       notes: '  Parked safely.  ',
     );
     await _tap(tester, 'assistance_review_button');
-    expect(
-      find.text('Assistance: Roadside assistance / assessment'),
-      findsOneWidget,
-    );
+    expect(find.text('Assistance: Roadside assessment'), findsOneWidget);
     await _tap(tester, 'assistance_location_acknowledgement');
     await _tap(tester, 'assistance_confirm_details');
 

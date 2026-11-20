@@ -7,6 +7,7 @@ import '../../services/driver_requests_service.dart';
 import '../../services/api_exception.dart';
 import '../../services/phone_dialer.dart';
 import '../../widgets/request_profile_photo.dart';
+import '../../widgets/breakdown_location_panel.dart';
 
 /// Driver-only, account-scoped request history. Not mounted for other roles.
 /// The parent captures the authenticated account scope in isSessionCurrent.
@@ -20,6 +21,7 @@ class MyRequestsScreen extends StatefulWidget {
     this.openCheckout,
     this.returnRequestId,
     this.returnRequestRevision = 0,
+    this.initialTab = 0,
     super.key,
   });
 
@@ -36,6 +38,10 @@ class MyRequestsScreen extends StatefulWidget {
   /// authenticated service-request API before displaying details.
   final int? returnRequestId;
   final int returnRequestRevision;
+
+  /// Presentation-only destination used by the Driver Home quick tiles.
+  /// 0=New, 1=Active, 2=Done. Browser returns still take priority.
+  final int initialTab;
 
   @override
   State<MyRequestsScreen> createState() => _MyRequestsScreenState();
@@ -60,6 +66,9 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
   String? _listError;
   String? _detailError;
   String? _feedback;
+  // Presentation only: anchor a payment-browser notice to the affected job.
+  // The backend remains the only authority for paid/unpaid status.
+  int? _paymentNoticeRequestId;
 
   // Completion uses the existing in-page confirmation.
   // Cancellation is armed only after its dialog is confirmed.
@@ -72,6 +81,35 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
   final Set<String> _attemptedActions = {};
 
   bool get _current => mounted && widget.isSessionCurrent();
+
+  // The Done tab prioritizes settled work and keeps payment-required work
+  // visible. No request is removed and Django remains the payment authority.
+  // New and Active retain the existing newest-first API presentation.
+  int _donePriority(DriverRequestInfo request) {
+    if (request.isPaid) return 0;
+    if (request.status == 'completed') return 1;
+    if (request.status == 'cancelled') return 2;
+    return 3; // Other terminal states, such as rejected.
+  }
+
+  List<DriverRequestInfo> _visibleRequests() {
+    final shown = _requests
+        .where((request) =>
+            driverRequestTabForStatus(request.status) == _requestTab)
+        .toList();
+    if (_requestTab != 2) return shown;
+
+    shown.sort((a, b) {
+      final priority = _donePriority(a).compareTo(_donePriority(b));
+      if (priority != 0) return priority;
+      if (a.requestedAt != null && b.requestedAt != null) {
+        final date = b.requestedAt!.compareTo(a.requestedAt!);
+        if (date != 0) return date;
+      }
+      return b.id.compareTo(a.id);
+    });
+    return shown;
+  }
 
   bool get _cardInteractionBusy =>
       _performingAction ||
@@ -96,6 +134,7 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _requestTab = widget.initialTab.clamp(0, 2).toInt();
     if (widget.returnRequestId != null) {
       _selectedId = widget.returnRequestId;
       _requestTab = 2; // Completed services live under Done.
@@ -305,9 +344,9 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
       _detail = updated;
     }
     // A verified settlement supersedes the temporary browser-return hint.
-    if (updated.isPaid &&
-        _feedback?.startsWith('Payment page opened.') == true) {
+    if (updated.isPaid && _paymentNoticeRequestId == updated.id) {
       _feedback = null;
+      _paymentNoticeRequestId = null;
     }
   }
 
@@ -356,6 +395,7 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
     setState(() {
       _startingCheckout = true;
       _feedback = null;
+      _paymentNoticeRequestId = null;
     });
     widget.onActionBusyChanged(true);
     try {
@@ -369,19 +409,24 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
       if (!_current || _selectedId != request.id) {
         return;
       }
-      setState(
-        () => _feedback = opened
-            ? 'Payment page opened. Return to RoadAssist to see the '
-                  'verified payment status. Do not pay again until it updates.'
-            : 'Could not open the payment browser. Refresh and try again.',
-      );
+      setState(() {
+        _paymentNoticeRequestId = request.id;
+        _feedback = opened
+            ? 'Payment page opened. Return to RoadAssist to check the '
+                  'verified status. Don’t pay again until it updates.'
+            : 'Could not open the payment browser. Check the payment '
+                  'status before trying again.';
+      });
     } catch (_) {
       if (!_current || _selectedId != request.id) {
         return;
       }
-      setState(
-        () => _feedback = 'Checkout could not be confirmed. Refresh your request before trying again.',
-      );
+      setState(() {
+        _paymentNoticeRequestId = request.id;
+        _feedback =
+            'Checkout could not be confirmed. Check payment status '
+            'before starting another payment.';
+      });
     } finally {
       if (_current) {
         setState(() => _startingCheckout = false);
@@ -783,11 +828,57 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
       ? 'Payment unavailable'
       : driverRequestFriendlyStatus(request.status, request.statusLabel);
 
-  Widget _status(DriverRequestInfo request) => Chip(
-    key: Key('driver_request_status_${request.id}'),
-    label: Text(_visibleRequestStatus(request), softWrap: true),
-    visualDensity: VisualDensity.compact,
-  );
+  Widget _status(DriverRequestInfo request) {
+    final label = _visibleRequestStatus(request);
+    // Explicit status text always accompanies color: payment is server-owned.
+    final (background, foreground, border) = switch (label.toLowerCase()) {
+      'paid' => (
+        const Color(0xFFDFF4E6),
+        const Color(0xFF155D35),
+        const Color(0xFF9DCEAC),
+      ),
+      'cancelled' || 'canceled' => (
+        const Color(0xFFFCE6EA),
+        const Color(0xFF94263A),
+        const Color(0xFFE8ADB7),
+      ),
+      'pending response' => (
+        const Color(0xFFFFE2AA),
+        const Color(0xFF714500),
+        const Color(0xFFD6A152),
+      ),
+      'payment pending' => (
+        const Color(0xFFFFF1D9),
+        const Color(0xFF78500B),
+        const Color(0xFFE9C785),
+      ),
+      'payment unavailable' => (
+        const Color(0xFFF2E8F7),
+        const Color(0xFF674078),
+        const Color(0xFFD0B4DC),
+      ),
+      'no payment required' => (
+        const Color(0xFFE5F3ED),
+        const Color(0xFF265E4E),
+        const Color(0xFFAACDBD),
+      ),
+      _ => (
+        Theme.of(context).colorScheme.surfaceContainerHigh,
+        Theme.of(context).colorScheme.onSurface,
+        Theme.of(context).colorScheme.outlineVariant,
+      ),
+    };
+
+    return Chip(
+      key: Key('driver_request_status_${request.id}'),
+      label: Text(label, softWrap: true),
+      backgroundColor: background,
+      labelStyle: TextStyle(color: foreground, fontWeight: FontWeight.w700),
+      side: BorderSide(color: border),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      visualDensity: VisualDensity.compact,
+    );
+  }
 
   // Never expose a garage number while an offer is pending or a request is
   // cancelled. The authenticated server must supply the accepted provider.
@@ -1082,6 +1173,11 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
                 ),
               ],
             ),
+            const SizedBox(height: 12),
+            BreakdownLocationPanel(
+              location: request.breakdownLocationLabel,
+              locationKey: Key('driver_request_location_${request.id}'),
+            ),
             if (_mayDisplayAcceptedProvider(request))
               _acceptedProviderContact(request)
             else
@@ -1178,7 +1274,12 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
           _line('Issue', '${detail.categoryName}\n${detail.issueDescription}'),
           _line('Assistance', detail.assistanceLabel),
           _line('Urgency', detail.urgency),
-          _line('Breakdown location', detail.breakdownLocationLabel),
+          const SizedBox(height: 4),
+          BreakdownLocationPanel(
+            location: detail.breakdownLocationLabel,
+            locationKey: Key('driver_request_detail_location_${detail.id}'),
+          ),
+          const SizedBox(height: 10),
           _line('Landmark', detail.address),
           _line('Notes', detail.driverNotes),
           _line('Current status', _visibleRequestStatus(detail)),
@@ -1234,10 +1335,32 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
           if (detail.isCompletedAwaitingPayment) ...[
             const SizedBox(height: 8),
             const Text(
-              'The service is confirmed, but payment has not been verified. '
-              'You cannot start another assistance request until payment is settled.',
+              'Payment pending. You can request assistance again once payment is verified.',
               key: Key('driver_request_payment_pending'),
             ),
+            if (_paymentNoticeRequestId == detail.id && _feedback != null) ...[
+              const SizedBox(height: 10),
+              Semantics(
+                liveRegion: true,
+                child: Card(
+                  margin: EdgeInsets.zero,
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Text(
+                      _feedback!,
+                      key: const Key('driver_request_action_feedback'),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                key: const Key('driver_request_check_payment_status'),
+                onPressed: _cardInteractionBusy ? null : _refreshDetail,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Check payment status'),
+              ),
+            ],
             if (detail.canStartCheckout) ...[
               const SizedBox(height: 12),
               FilledButton.icon(
@@ -1264,10 +1387,7 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
           ],
           if (detail.isNoCharge) ...[
             const SizedBox(height: 8),
-            const Text(
-              'The confirmed service charge is LKR 0.00. '
-              'No online payment is needed.',
-            ),
+            const Text('No payment needed for this service.'),
           ],
           if (detail.status == 'completed' &&
               detail.paymentStatus == 'unavailable') ...[
@@ -1277,22 +1397,6 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
               'online payment. Please contact an administrator.',
             ),
           ],
-          const SizedBox(height: 12),
-          ExpansionTile(
-            key: Key('driver_request_history_${detail.id}'),
-            title: Text('Status history (${detail.history.length})'),
-            tilePadding: EdgeInsets.zero,
-            expandedAlignment: Alignment.centerLeft,
-            children: [
-              if (detail.history.isEmpty)
-                const SizedBox(
-                  width: double.infinity,
-                  child: Text('No status changes have been recorded yet.'),
-                )
-              else
-                for (final entry in detail.history) _statusHistoryEntry(entry),
-            ],
-          ),
           if (!_cardInteractionBusy &&
               _detailError == null &&
               _selectedId == detail.id &&
@@ -1335,6 +1439,22 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
               ],
             ),
           ],
+          const SizedBox(height: 12),
+          ExpansionTile(
+            key: Key('driver_request_history_${detail.id}'),
+            title: Text('Status history (${detail.history.length})'),
+            tilePadding: EdgeInsets.zero,
+            expandedAlignment: Alignment.centerLeft,
+            children: [
+              if (detail.history.isEmpty)
+                const SizedBox(
+                  width: double.infinity,
+                  child: Text('No status changes have been recorded yet.'),
+                )
+              else
+                for (final entry in detail.history) _statusHistoryEntry(entry),
+            ],
+          ),
           if (_performingAction && _cancelRequestId == null)
             const Padding(
               padding: EdgeInsets.only(top: 8),
@@ -1376,16 +1496,31 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
         key: const Key('driver_my_requests'),
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('My Requests', style: Theme.of(context).textTheme.headlineSmall),
-          const SizedBox(height: 8),
-          const Text(
-            'View your assistance requests and check their latest status.',
+          Semantics(
+            header: true,
+            child: Text(
+              'My Requests',
+              style: Theme.of(context).textTheme.headlineSmall,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Icon(
+                Icons.sync,
+                size: 16,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  'Updates automatically while you’re here',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 12),
-          const Text(
-            'Request status updates automatically while this screen is open.',
-          ),
-          const SizedBox(height: 8),
           if (_listError != null)
             OutlinedButton.icon(
               key: const Key('driver_requests_refresh'),
@@ -1402,7 +1537,11 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
             const SizedBox(height: 8),
             Text(_listError!, key: const Key('driver_requests_error')),
           ],
-          if (_feedback != null) ...[
+          if (_feedback != null &&
+              (_paymentNoticeRequestId == null ||
+                  _selectedId != _paymentNoticeRequestId ||
+                  _detail == null ||
+                  !_detail!.isCompletedAwaitingPayment)) ...[
             const SizedBox(height: 12),
             Semantics(
               liveRegion: true,
@@ -1484,9 +1623,7 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
                   }),
                 ),
               ),
-            for (final request in _requests)
-              if (driverRequestTabForStatus(request.status) == _requestTab)
-                _requestCard(request),
+            for (final request in _visibleRequests()) _requestCard(request),
           ],
         ],
       ),

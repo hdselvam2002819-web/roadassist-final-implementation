@@ -67,8 +67,9 @@ class _DiagnosticQuestionnaireScreenState
   DiagnosticGuidance? _previousEmergency;
   String? _notice;
   String? _message;
-  String? _savedFeedback;
-  Timer? _savedFeedbackTimer;
+  int _savedFeedbackVersion = 0;
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>?
+  _savedFeedbackController;
   bool _diagnosticBusy = false;
   Object? _eligibilityOperation;
   AssistanceEligibility? _assistanceBlock;
@@ -173,70 +174,53 @@ class _DiagnosticQuestionnaireScreenState
   }
 
   void _clearSavedFeedback() {
-    _savedFeedbackTimer?.cancel();
-    _savedFeedbackTimer = null;
-    _savedFeedback = null;
+    // Invalidate queued post-frame notifications if the Driver navigates away.
+    _savedFeedbackVersion++;
+    final previous = _savedFeedbackController;
+    _savedFeedbackController = null;
+    previous?.close();
   }
 
-  // Called from the existing owned setState in _acceptReply's caller.
+  // _acceptReply runs inside setState; show the SnackBar after that frame.
+  // This is temporary feedback, never a replacement for safety guidance.
   void _showSavedFeedback(String message) {
     _clearSavedFeedback();
     if (!widget.visible) return;
+    final version = _savedFeedbackVersion;
 
-    _savedFeedback = message;
-    if (MediaQuery.accessibleNavigationOf(context)) return;
-
-    _savedFeedbackTimer = Timer(const Duration(seconds: 4), () {
-      if (_current && widget.visible) {
-        setState(_clearSavedFeedback);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_current || !widget.visible || version != _savedFeedbackVersion) {
+        return;
       }
-    });
-  }
 
-  Widget _savedFeedbackNotice(String message) {
-    final colors = Theme.of(context).colorScheme;
-
-    return Padding(
-      padding: const EdgeInsets.only(top: 12),
-      child: Material(
-        key: const Key('diagnostic_saved_feedback'),
-        color: colors.inverseSurface,
-        borderRadius: BorderRadius.circular(12),
-        child: Padding(
-          padding: const EdgeInsetsDirectional.only(start: 12, end: 4),
-          child: Row(
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      if (messenger == null) return;
+      final controller = messenger.showSnackBar(
+        SnackBar(
+          key: const Key('diagnostic_saved_feedback'),
+          duration: const Duration(seconds: 3),
+          persist: false,
+          behavior: SnackBarBehavior.floating,
+          // No close action: this dismisses automatically even if Android
+          // accessibility navigation is enabled.
+          content: Row(
             children: [
-              ExcludeSemantics(
-                child: Icon(
-                  Icons.check_circle_outline,
-                  color: colors.onInverseSurface,
-                ),
-              ),
+              const Icon(Icons.check_circle_outline, color: Colors.white),
               const SizedBox(width: 10),
-              Expanded(
-                child: Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    message,
-                    style: TextStyle(color: colors.onInverseSurface),
-                  ),
-                ),
-              ),
-              IconButton(
-                tooltip: 'Dismiss save confirmation',
-                color: colors.onInverseSurface,
-                onPressed: () {
-                  if (_current && widget.visible) {
-                    setState(_clearSavedFeedback);
-                  }
-                },
-                icon: const Icon(Icons.close),
-              ),
+              Expanded(child: Text(message)),
             ],
           ),
         ),
-      ),
-    );
+      );
+      _savedFeedbackController = controller;
+      unawaited(
+        controller.closed.then((_) {
+          if (identical(_savedFeedbackController, controller)) {
+            _savedFeedbackController = null;
+          }
+        }),
+      );
+    });
   }
 
   Future<void> _loadVehicles() {
@@ -443,9 +427,9 @@ class _DiagnosticQuestionnaireScreenState
         'You already have an assistance request in progress. '
             'Open My Requests to check it before starting another.',
       AssistanceEligibility.paymentRequired =>
-        'Your previous service is completed. Current RoadAssist policy '
-            'restricts new requests until payment is resolved. '
-            'In-app payment is not available yet.',
+        'A completed service still needs payment. Open My Requests to '
+            'check its status and available payment options before '
+            'starting another request.',
       _ =>
         'We could not check whether you can request assistance. '
             'Check your connection or sign-in and retry. '
@@ -689,15 +673,13 @@ class _DiagnosticQuestionnaireScreenState
   }
 
   Widget _safetyLine(IconData icon, String text, {bool emphasize = false}) {
-    final colors = Theme.of(context).colorScheme;
-
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           ExcludeSemantics(
-            child: Icon(icon, size: 22, color: colors.onSecondaryContainer),
+            child: Icon(icon, size: 22, color: const Color(0xFF805519)),
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -715,16 +697,19 @@ class _DiagnosticQuestionnaireScreenState
 
   Widget _safetyPanel(Set<String> notices) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
 
     return Card(
       key: const Key('diagnostic_safety_notice'),
       margin: EdgeInsets.zero,
-      color: colors.secondaryContainer,
+      color: const Color(0xFFFFF2DA),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: Color(0xFFE5B45E), width: 1.3),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: DefaultTextStyle.merge(
-          style: TextStyle(color: colors.onSecondaryContainer),
+          style: const TextStyle(color: Color(0xFF493920)),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -733,7 +718,7 @@ class _DiagnosticQuestionnaireScreenState
                 child: Text(
                   'Safety first',
                   style: theme.textTheme.titleMedium?.copyWith(
-                    color: colors.onSecondaryContainer,
+                    color: const Color(0xFF493920),
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -1292,7 +1277,7 @@ class _DiagnosticQuestionnaireScreenState
         const SizedBox(height: 20),
         _stepHeading(3, 'How would you like to continue?'),
         const SizedBox(height: 8),
-        const Text('Troubleshooting is optional.'),
+        const Text('Troubleshooting is optional. Choose an option.'),
         const SizedBox(height: 16),
         FilledButton.icon(
           key: const Key('diagnostic_choose_direct_assistance'),
@@ -1302,9 +1287,8 @@ class _DiagnosticQuestionnaireScreenState
         ),
         const SizedBox(height: 8),
         const Text(
-          'Skip routine questions and prepare an assistance request. '
-          'Your problem category will be used for a general assessment; '
-          'no specific fault has been identified.',
+          'Skip questions and prepare a request. '
+          'No specific fault has been identified.',
         ),
         const SizedBox(height: 20),
         OutlinedButton.icon(
@@ -1314,14 +1298,11 @@ class _DiagnosticQuestionnaireScreenState
           label: const Text('Get preliminary guidance'),
         ),
         const SizedBox(height: 8),
-        const Text(
-          'Answer questions about what you have already noticed to help '
-          'identify a possible fault area.',
-        ),
+        const Text('Answer a few questions to identify a possible fault area.'),
         const SizedBox(height: 16),
         const Text(
           'Neither option confirms your vehicle is safe to drive. '
-          'If there is immediate danger, contact local emergency services.',
+          'In immediate danger, contact local emergency services.',
         ),
       ];
     }
@@ -1338,14 +1319,13 @@ class _DiagnosticQuestionnaireScreenState
         const SizedBox(height: 20),
         _stepHeading(4, 'Prepare assistance request'),
         const Text(
-          'You chose to skip troubleshooting. Your possible fault is '
-          'unknown, so provider matching will use general capability '
-          'for this problem category.',
+          'Troubleshooting was skipped. Matching uses your problem category; '
+          'the specific fault is unknown.',
         ),
         const SizedBox(height: 12),
         const Text(
-          'No report or assistance request will be sent until you review '
-          'the breakdown location and explicitly tap Send assistance request.',
+          'No report or request is sent until you review the breakdown pin '
+          'and tap Send request.',
           key: Key('diagnostic_direct_not_submitted'),
         ),
         const SizedBox(height: 16),
@@ -1577,7 +1557,6 @@ class _DiagnosticQuestionnaireScreenState
                 'Wait for this submission attempt to finish before going back.',
               ),
           ],
-          if (_savedFeedback != null) _savedFeedbackNotice(_savedFeedback!),
 
           if (earlierEmergency != null && earlierEmergency != guidance)
             _guidanceCard(earlierEmergency),

@@ -45,4 +45,4 @@ mobile/ios/Flutter/ephemeral/
 Thumbs.db
 
 # Logs
-*.log
+*.log/evidence_screenshots/

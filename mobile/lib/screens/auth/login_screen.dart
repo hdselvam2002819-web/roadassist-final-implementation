@@ -228,6 +228,7 @@ class _LoginScreenState extends State<LoginScreen> {
         : Icons.error_outline;
 
     return Scaffold(
+      backgroundColor: Colors.white,
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(

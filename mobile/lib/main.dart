@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:app_links/app_links.dart';
 
 import 'config/app_theme.dart';
+import 'widgets/role_header_chip.dart';
 import 'screens/admin/admin_info_screen.dart';
 import 'screens/auth/login_screen.dart';
 import 'screens/driver/driver_home_screen.dart';
@@ -478,6 +479,69 @@ class _HomeProfileContent extends StatefulWidget {
 
 enum _DriverDestination { home, vehicles, requests, profile, diagnostics }
 
+/// Display the existing secure logout callback in the Profile app bar only.
+/// Confirmation and session cleanup remain owned by SessionGate.
+Widget _profileLogoutAction(
+  BuildContext context, {
+  required VoidCallback onLogout,
+  required bool enabled,
+}) {
+  // A compact muted red logout action, readable against the teal header.
+  // Retain the existing callback, confirmation and secure cleanup.
+  const logoutRed = Color(0xFFC4495E);
+  const disabledRed = Color(0xFFAE9298);
+
+  // At large system text sizes, show an accessible icon-only button so the
+  // app title and logout action both remain visible on narrow phones.
+  final compact = MediaQuery.sizeOf(context).width < 380 &&
+      MediaQuery.textScalerOf(context).scale(16) >= 24;
+  return Padding(
+    padding: const EdgeInsets.only(right: 10),
+    child: compact
+        ? IconButton.filled(
+            key: const Key('authenticated_logout_button'),
+            tooltip: 'Logout',
+            onPressed: enabled ? onLogout : null,
+            style: IconButton.styleFrom(
+              foregroundColor: Colors.white,
+              backgroundColor: logoutRed,
+              disabledForegroundColor: Colors.white70,
+              disabledBackgroundColor: disabledRed,
+              minimumSize: const Size(44, 44),
+              elevation: 2,
+              shadowColor: const Color(0x4DBE7180),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(11),
+              ),
+            ),
+            icon: const Icon(Icons.logout_outlined, size: 20),
+          )
+        : TextButton.icon(
+            key: const Key('authenticated_logout_button'),
+            onPressed: enabled ? onLogout : null,
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white,
+              backgroundColor: logoutRed,
+              disabledForegroundColor: Colors.white70,
+              disabledBackgroundColor: disabledRed,
+              elevation: 2,
+              shadowColor: const Color(0x4DBE7180),
+              minimumSize: const Size(44, 40),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              textStyle: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(11),
+              ),
+            ),
+            icon: const Icon(Icons.logout_outlined, size: 17),
+            label: const Text('Logout'),
+          ),
+  );
+}
+
 class _DriverNavigationShell extends StatefulWidget {
   const _DriverNavigationShell({
     required this.scope,
@@ -527,6 +591,7 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
     link!.consume(id);
     setState(() {
       _destination = _DriverDestination.requests;
+      _homeRequestsTab = 2;
       _returnedRequestId = id;
       _returnRevision++;
     });
@@ -540,6 +605,7 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
   _DriverDestination _destination = _DriverDestination.home;
   bool _diagnosticsOpened = false;
   bool _requestsActionBusy = false;
+  int _homeRequestsTab = 0; // Quick action target; ordinary tab opens New.
 
   int get _selectedTab => switch (_destination) {
     _DriverDestination.home => 0,
@@ -549,7 +615,10 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
     _DriverDestination.diagnostics => 0,
   };
 
-  void _selectDestination(_DriverDestination destination) {
+  void _selectDestination(
+    _DriverDestination destination, {
+    int? requestsTab,
+  }) {
     if (!mounted || _destination == destination) return;
     // Keep a driver action mounted until its one-shot POST and GET
     // reconciliation have settled. Logout still follows session rules.
@@ -568,6 +637,12 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
     FocusScope.of(context).unfocus();
 
     setState(() {
+      if (destination == _DriverDestination.requests) {
+        _homeRequestsTab = requestsTab ?? 0;
+        // A previous browser-return hint must not override an explicit
+        // Home shortcut's New/Active/Done destination.
+        _returnedRequestId = null;
+      }
       _destination = destination;
 
       if (destination == _DriverDestination.diagnostics) {
@@ -621,11 +696,100 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
                   children: [
                     widget.homeContent,
                     const SizedBox(height: 16),
-                    FilledButton(
+                    FilledButton.icon(
                       key: const Key('driver_report_breakdown_button'),
                       onPressed: () =>
                           _selectDestination(_DriverDestination.diagnostics),
-                      child: const Text('Report a breakdown'),
+                      icon: const Icon(Icons.report_problem_outlined),
+                      label: const Text('Report a breakdown'),
+                    ),
+                    const SizedBox(height: 20),
+                    Card(
+                      key: const Key('driver_home_quick_access_card'),
+                      margin: EdgeInsets.zero,
+                      color: AppTheme.surfaceColor,
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              'Quick access',
+                              style: Theme.of(context).textTheme.titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 12),
+                            LayoutBuilder(
+                              builder: (context, constraints) {
+                                // Only collapse on very narrow screens. The
+                                // outer white card now uses 32px of padding;
+                                // ordinary phones must retain a 2 x 2 grid.
+                                final oneColumn = constraints.maxWidth < 280;
+                                final tileWidth = oneColumn
+                                    ? constraints.maxWidth
+                                    : (constraints.maxWidth - 12) / 2;
+                                return Wrap(
+                                  spacing: 12,
+                                  runSpacing: 12,
+                                  children: [
+                                    _driverHomeTile(
+                                      width: tileWidth,
+                                      key: const Key(
+                                        'driver_home_requests_shortcut',
+                                      ),
+                                      icon: Icons.markunread_mailbox_outlined,
+                                      label: 'New requests',
+                                      color: const Color(0xFFE1F1FF),
+                                      onTap: () => _selectDestination(
+                                        _DriverDestination.requests,
+                                        requestsTab: 0,
+                                      ),
+                                    ),
+                                    _driverHomeTile(
+                                      width: tileWidth,
+                                      key: const Key(
+                                        'driver_home_active_requests_shortcut',
+                                      ),
+                                      icon: Icons.build_circle_outlined,
+                                      label: 'Active requests',
+                                      color: const Color(0xFFDDF7F5),
+                                      onTap: () => _selectDestination(
+                                        _DriverDestination.requests,
+                                        requestsTab: 1,
+                                      ),
+                                    ),
+                                    _driverHomeTile(
+                                      width: tileWidth,
+                                      key: const Key(
+                                        'driver_home_done_requests_shortcut',
+                                      ),
+                                      icon: Icons.task_alt_outlined,
+                                      label: 'Done requests',
+                                      color: const Color(0xFFE1F8E9),
+                                      onTap: () => _selectDestination(
+                                        _DriverDestination.requests,
+                                        requestsTab: 2,
+                                      ),
+                                    ),
+                                    _driverHomeTile(
+                                      width: tileWidth,
+                                      key: const Key(
+                                        'driver_home_vehicles_shortcut',
+                                      ),
+                                      icon: Icons.directions_car_outlined,
+                                      label: 'My vehicles',
+                                      color: const Color(0xFFF0EAFF),
+                                      onTap: () => _selectDestination(
+                                        _DriverDestination.vehicles,
+                                      ),
+                                    ),
+                                  ],
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -639,6 +803,7 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
                   key: ObjectKey(widget.scope),
                   returnRequestId: _returnedRequestId,
                   returnRequestRevision: _returnRevision,
+                  initialTab: _homeRequestsTab,
                   service: context.read<DriverRequestsService>(),
                   isSessionCurrent: () =>
                       session.isProfileAccountScopeCurrent(widget.scope) &&
@@ -663,11 +828,63 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
                 _DriverDestination.profile => ProfileScreen(
                   key: const Key('account_profile_destination'),
                   scope: widget.scope,
+                  onLogout: widget.onLogout,
+                  logoutEnabled: widget.logoutEnabled,
                 ),
 
                 _DriverDestination.diagnostics => const SizedBox.shrink(),
               },
           ],
+        ),
+      ),
+    );
+  }
+
+  // Visual shortcuts to existing destinations. No synthetic counts, extra
+  // requests, or new service actions are introduced by these tiles.
+  Widget _driverHomeTile({
+    required double width,
+    required Key key,
+    required IconData icon,
+    required String label,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return SizedBox(
+      width: width,
+      child: Material(
+        color: color,
+        borderRadius: BorderRadius.circular(18),
+        elevation: AppTheme.homeTileElevation,
+        shadowColor: AppTheme.authenticatedHeaderShadow,
+        child: InkWell(
+          key: key,
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(18),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 100),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+            decoration: BoxDecoration(
+              border: Border.all(color: const Color(0xFFABCAD9)),
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, color: const Color(0xFF0B5D6B), size: 27),
+                const SizedBox(height: 10),
+                Text(
+                  label,
+                  textAlign: TextAlign.center,
+                  softWrap: true,
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: const Color(0xFF17373C),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -692,31 +909,38 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('RoadAssist'),
-        automaticallyImplyLeading: false,
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: TextButton.icon(
-              key: const Key('authenticated_logout_button'),
-              onPressed: widget.logoutEnabled ? widget.onLogout : null,
-              style: TextButton.styleFrom(
-                minimumSize: const Size(48, 48),
-                foregroundColor: Theme.of(context).colorScheme.onSurface,
-                textStyle: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              icon: const Icon(Icons.logout),
-              label: const Text('Logout'),
-            ),
+        title: const Text(
+          'RoadAssist',
+          style: TextStyle(
+            color: Color(0xFF123E59),
+            fontWeight: FontWeight.w800,
           ),
-        ],
+        ),
+        automaticallyImplyLeading: false,
+        backgroundColor: AppTheme.authenticatedHeaderColor,
+        flexibleSpace: const DecoratedBox(
+          decoration: AppTheme.authenticatedHeaderDecoration,
+        ),
+        elevation: 2.5,
+        scrolledUnderElevation: 2.5,
+        shadowColor: AppTheme.authenticatedHeaderShadow,
+        surfaceTintColor: Colors.transparent,
+        actions: _destination == _DriverDestination.profile
+            ? [
+                _profileLogoutAction(
+                  context,
+                  onLogout: widget.onLogout,
+                  enabled: widget.logoutEnabled,
+                ),
+              ]
+            : const [RoleHeaderChip.driver()],
       ),
 
-      body: SafeArea(
-        child: Center(
+      body: DecoratedBox(
+        decoration: AppTheme.pageGlow,
+        child: SafeArea(
+          child: Align(
+            alignment: Alignment.topCenter,
           child: SingleChildScrollView(
             controller: _scrollController,
             padding: const EdgeInsets.all(24),
@@ -725,6 +949,7 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
         ),
       ),
 
+      ),
       bottomNavigationBar: NavigationBar(
         key: const Key('account_home_profile_navigation'),
         selectedIndex: _selectedTab,
@@ -773,7 +998,7 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
 
 // Provider uses one four-tab NavigationBar: Home, Jobs, Garage, Profile.
 // The garage controller stays mounted under Offstage for draft and action safety.
-// SessionGate still owns the only Scaffold and the secure logout action.
+// SessionGate still owns secure logout; Profile presents its action.
 enum _ProviderDestination { home, jobs, garage, profile }
 
 class _ProviderNavigationShell extends StatefulWidget {
@@ -847,30 +1072,37 @@ class _ProviderNavigationShellState extends State<_ProviderNavigationShell> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('RoadAssist'),
-        automaticallyImplyLeading: false,
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: TextButton.icon(
-              key: const Key('authenticated_logout_button'),
-              onPressed: widget.logoutEnabled ? widget.onLogout : null,
-              style: TextButton.styleFrom(
-                minimumSize: const Size(48, 48),
-                foregroundColor: Theme.of(context).colorScheme.onSurface,
-                textStyle: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              icon: const Icon(Icons.logout),
-              label: const Text('Logout'),
-            ),
+        title: const Text(
+          'RoadAssist',
+          style: TextStyle(
+            color: Color(0xFF123E59),
+            fontWeight: FontWeight.w800,
           ),
-        ],
+        ),
+        automaticallyImplyLeading: false,
+        backgroundColor: AppTheme.authenticatedHeaderColor,
+        flexibleSpace: const DecoratedBox(
+          decoration: AppTheme.authenticatedHeaderDecoration,
+        ),
+        elevation: 2.5,
+        scrolledUnderElevation: 2.5,
+        shadowColor: AppTheme.authenticatedHeaderShadow,
+        surfaceTintColor: Colors.transparent,
+        actions: onProfile
+            ? [
+                _profileLogoutAction(
+                  context,
+                  onLogout: widget.onLogout,
+                  enabled: widget.logoutEnabled,
+                ),
+              ]
+            : const [RoleHeaderChip.garage()],
       ),
-      body: SafeArea(
-        child: Center(
+      body: DecoratedBox(
+        decoration: AppTheme.pageGlow,
+        child: SafeArea(
+          child: Align(
+            alignment: Alignment.topCenter,
           child: SingleChildScrollView(
             controller: _scrollController,
             padding: const EdgeInsets.all(24),
@@ -926,6 +1158,8 @@ class _ProviderNavigationShellState extends State<_ProviderNavigationShell> {
                         ProfileScreen(
                           key: const Key('account_profile_destination'),
                           scope: widget.scope,
+                          onLogout: widget.onLogout,
+                          logoutEnabled: widget.logoutEnabled,
                         ),
                     ],
                   ),
@@ -934,6 +1168,7 @@ class _ProviderNavigationShellState extends State<_ProviderNavigationShell> {
             ),
           ),
         ),
+      ),
       ),
       bottomNavigationBar: NavigationBar(
         key: const Key('account_home_profile_navigation'),

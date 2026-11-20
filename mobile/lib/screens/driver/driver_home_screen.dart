@@ -1,9 +1,7 @@
 import 'package:flutter/material.dart';
 
-/// Presentation-only content for the authenticated Driver destination.
-///
-/// The parent SessionGate supplies the validated username, role selection,
-/// Scaffold, AppBar, scrolling, outer padding, and secure Logout action.
+/// Authenticated Driver introduction. The parent shell provides the primary
+/// breakdown action and the navigation shortcuts directly beneath this header.
 class DriverHomeScreen extends StatelessWidget {
   const DriverHomeScreen({required this.username, super.key});
 
@@ -18,89 +16,84 @@ class DriverHomeScreen extends StatelessWidget {
       key: const Key('driver_home_content'),
       constraints: const BoxConstraints(maxWidth: 560),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: colors.primaryContainer,
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: ExcludeSemantics(
-                  child: Icon(
-                    Icons.directions_car_outlined,
-                    size: 40,
-                    color: colors.onPrimaryContainer,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colors.primaryContainer,
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(15),
+                  child: ExcludeSemantics(
+                    child: Icon(
+                      Icons.directions_car_outlined,
+                      size: 36,
+                      color: colors.onPrimaryContainer,
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
-          const SizedBox(height: 24),
-          Semantics(
-            header: true,
-            child: Text(
-              'Driver Home',
-              key: const Key('driver_home_heading'),
-              style: theme.textTheme.headlineMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-                color: colors.onSurface,
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Semantics(
+                      header: true,
+                      child: Text(
+                        'Driver Home',
+                        key: const Key('driver_home_heading'),
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      'Welcome, $username',
+                      key: const Key('driver_home_welcome'),
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        color: colors.onSurface,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
+            ],
           ),
-          const SizedBox(height: 12),
-          Text(
-            'Welcome, $username',
-            key: const Key('driver_home_welcome'),
-            style: theme.textTheme.titleLarge?.copyWith(
-              color: colors.onSurface,
-            ),
-          ),
-          const SizedBox(height: 24),
-          Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: colors.surface,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: colors.outlineVariant),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
+          const SizedBox(height: 16),
+          // An account descriptor, not a tappable action or a filled button.
+          // This is a label, not a button. Let enlarged text wrap on
+          // narrow phones rather than letting the horizontal Row overflow.
+          Row(
+            children: [
+              Icon(Icons.person_outline, size: 18, color: colors.primary),
+              const SizedBox(width: 7),
+              Flexible(
+                child: Text(
                   'Driver Account',
                   key: const Key('driver_home_account_type'),
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
+                  softWrap: true,
+                  style: theme.textTheme.labelLarge?.copyWith(
                     color: colors.primary,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
-                const SizedBox(height: 12),
-                Text(
-                  'This is your RoadAssist home.',
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    color: colors.onSurface,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                const Divider(height: 1),
-                const SizedBox(height: 16),
-                Text(
-                  'Use My Vehicles to manage your vehicles. '
-                  'Report a breakdown to get preliminary safety guidance '
-                  'based on what you have already noticed.',
-                  key: const Key('driver_home_upcoming_message'),
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
+          ),
+          // A short hint, not a second navigation explanation.
+          const SizedBox(height: 14),
+          Text(
+            'Need roadside help? Start here.',
+            key: const Key('driver_home_upcoming_message'),
+            style: theme.textTheme.bodyLarge,
           ),
         ],
       ),

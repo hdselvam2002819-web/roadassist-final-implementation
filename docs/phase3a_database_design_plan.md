@@ -1,495 +1,83 @@
-# Phase 3A — Database Design Plan
+# Phase 3A — Database Design and Domain Modelling
 
-## Project Title
+**Project:** RoadAssist — A Rule-Based Roadside Assistance and Diagnostic Matching System for Urban Drivers
+**Milestone:** Initial relational data design
 
-A Rule-Based Roadside Assistance and Diagnostic Matching System for Urban Drivers
+## Overview
 
-## Purpose
+Phase 3A established the domain model and relationship structure for RoadAssist before the core Django applications were implemented. This document records the *original design rationale*. The completed application follows the same central concepts, while the Django models and migrations in `backend/` define the authoritative implemented schema.
 
-This document plans the database structure before creating additional Django applications, models, migrations, APIs, or mobile application features.
+The design separated account identities, vehicles, diagnostic records, garage capabilities, service-request lifecycles, provider matching and payment records. The separation allows a driver to receive troubleshooting guidance without necessarily requesting roadside assistance.
 
-The system supports three main roles:
+## Domain Model
 
-- Driver
-- Garage / Mechanic / Service Provider
-- Administrator
+| Entity | Role in the design |
+|---|---|
+| `User` | Accounts with Driver, Provider or Administrator roles, email verification and contact information |
+| `Vehicle` | Vehicles registered by drivers, including identification and compatibility details |
+| `IssueCategory` | Broad classes of vehicle problems |
+| `FaultArea` | More specific possible problem areas within an issue category |
+| `TroubleshootingRule` | Curated diagnostic questions, conditions, guidance, severity and safety information |
+| `IssueReport` | A driver's diagnostic attempt and its recorded outcome |
+| `ProviderProfile` | Garage/business details, location, availability and administrator approval state |
+| `ProviderCapability` | Vehicle types, makes, issue areas and assistance services supported by a garage |
+| `ServiceRequest` | A request for actual roadside assistance, including location, status and assigned garage |
+| `RequestStatusHistory` | Record of transitions through a request's lifecycle |
+| `ProviderMatch` | Candidate garages, matching information, offers and provider responses |
+| `PaymentRecord` | Payment status and references associated with a service request |
+| `Feedback` | An additional feedback concept included in the initial design, not part of the implemented core workflow |
 
-The database design keeps `IssueReport` separate from `ServiceRequest`.
+## Key Relationships
 
-- An `IssueReport` records a driver’s reported vehicle problem and troubleshooting outcome.
-- A `ServiceRequest` records an actual request for roadside assistance sent to a provider.
+The initial design established these relationships:
 
-This separation is important because a driver may use troubleshooting guidance and solve the issue without requesting assistance.
+- A Driver account owns multiple Vehicles and may create multiple IssueReports over time.
+- A Vehicle may be referenced by diagnostic reports and assistance requests.
+- An IssueCategory groups FaultAreas and is associated with diagnostic rules and reports.
+- A Provider account has a related ProviderProfile and associated capabilities.
+- A ServiceRequest may originate from an IssueReport or directly from a request to obtain assistance.
+- A ServiceRequest can have a sequence of status-history entries and matching offers.
+- An accepted service request is associated with a garage; payment information is recorded separately from request status.
 
----
+## Separation of Diagnostics and Assistance
 
-## Existing Model
+One of the main architectural decisions was to keep **`IssueReport` and `ServiceRequest` as different concepts**.
 
-### User
+An `IssueReport` captures a reported issue and the outcome of structured troubleshooting. The driver may resolve the issue after reviewing guidance and leave without requesting professional assistance.
 
-The existing custom `accounts.User` model stores account information.
+A `ServiceRequest` represents an explicit request for provider assistance. It may follow diagnostics or be initiated directly when the driver skips troubleshooting. This distinction prevents every diagnostic session from becoming an active garage job.
 
-Main fields:
+## Matching and Availability
 
-- `username` — unique account name.
-- `email` — unique email address.
-- `role` — Driver, Provider, or Administrator.
-- `phone_number` — compulsory contact number used for driver/provider communication during roadside assistance.
-- `is_email_verified` — records whether email verification has been completed.
+The data model supports rule-based provider eligibility and selection using several attributes:
 
-Django also provides secure password storage, staff access, superuser access, and account activity status through `AbstractUser`.
+- Vehicle type, make and fuel compatibility.
+- Issue category, potential fault area and assistance type.
+- Garage capabilities, administrator approval and explicitly selected availability.
+- Driver breakdown location and garage location.
+- Provider responses to offers and the current request state.
 
----
+These attributes support a traceable, server-controlled matching process rather than uncontrolled assignment to a provider.
 
-## Proposed Models
+## Request and Payment Integrity
 
-### 1. Vehicle
+The integrated application implements a number of safeguards consistent with the model's design objectives:
 
-Purpose: stores a vehicle owned by a driver.
+- One Driver account is limited to one active roadside assistance request at a time, regardless of vehicle.
+- A Garage Provider can manage multiple concurrent jobs.
+- Garage approval and availability are necessary for matching; approval does not itself switch availability on.
+- Completion is first indicated by the garage and then confirmed by the driver.
+- A completed but unpaid request blocks a new request until its payment obligation is resolved.
+- Stripe payment state is determined from verified backend payment events, not merely from a browser return.
 
-Main fields:
+## Access and Privacy Boundaries
 
-- `driver` — foreign key to `User`; the driver who owns the vehicle.
-- `registration_number` — vehicle registration or licence plate number.
-- `make` — manufacturer, for example Toyota or Honda.
-- `model` — vehicle model, for example Aqua or Civic.
-- `year` — manufacturing year.
-- `vehicle_type` — type such as car, motorcycle, van, SUV, or truck.
-- `fuel_type` — petrol, diesel, hybrid, electric, or other.
-- `is_active` — identifies the driver’s currently active vehicle.
-- `created_at` — date and time the vehicle record was created.
-- `updated_at` — date and time the vehicle record was last updated.
+Django enforces role and ownership checks for application records. Driver and provider data are not made mutually visible merely because users are authenticated.
 
-Relationship:
+The intended access boundary limits garages to information needed for evaluating an offer or servicing an accepted job. Private authentication information, unrelated account records and sensitive payment-card data are outside the provider-facing data model. Stripe handles card details rather than RoadAssist storing them.
 
-- One Driver can own many Vehicles.
-- One Vehicle belongs to one Driver.
+## Design Outcome
 
----
+This phase provided the conceptual structure for the implemented backend modules covering accounts, vehicles, diagnostics, providers, matching, service requests and payments.
 
-### 2. IssueCategory
-
-Purpose: stores broad categories of vehicle issues.
-
-Example categories:
-
-- Engine problem
-- Battery problem
-- Tyre problem
-- Brake problem
-- Overheating
-- Electrical problem
-- Fuel problem
-- Lockout or key problem
-- Accident or towing need
-
-Main fields:
-
-- `name` — category name.
-- `description` — simple explanation of the category.
-- `is_active` — allows an administrator to hide unused categories without deleting old data.
-- `created_at` — date and time created.
-
-Relationship:
-
-- One IssueCategory can have many FaultAreas and TroubleshootingRules.
-- One IssueCategory can be linked to many IssueReports and ServiceRequests.
-
----
-
-### 3. FaultArea
-
-Purpose: stores a more specific possible problem area within an issue category.
-
-Examples:
-
-- Battery terminal
-- Alternator
-- Starter motor
-- Flat tyre
-- Radiator
-- Brake fluid
-- Spark plugs
-
-Main fields:
-
-- `issue_category` — foreign key to `IssueCategory`.
-- `name` — fault-area name.
-- `description` — simple explanation.
-- `is_active` — allows the fault area to be enabled or disabled.
-
-Relationship:
-
-- One IssueCategory has many FaultAreas.
-- One FaultArea belongs to one IssueCategory.
-- One FaultArea can be linked to many troubleshooting rules, reports, capabilities, and matches.
-
----
-
-### 4. TroubleshootingRule
-
-Purpose: stores the rule-based diagnostic guidance shown to drivers.
-
-Main fields:
-
-- `issue_category` — foreign key to `IssueCategory`.
-- `fault_area` — optional foreign key to `FaultArea`.
-- `vehicle_type` — optional vehicle type to which the rule applies.
-- `vehicle_make` — optional vehicle make to which the rule applies.
-- `symptom_keywords` — words or symptoms used to identify the rule.
-- `question` — question shown to the driver.
-- `expected_answer` — answer needed for this rule to apply.
-- `guidance` — safe troubleshooting guidance shown to the driver.
-- `safety_warning` — safety message, when required.
-- `severity_level` — low, medium, high, or emergency.
-- `requires_assistance` — indicates whether professional assistance is recommended.
-- `priority` — order used when more than one rule may apply.
-- `is_active` — enables or disables the rule.
-- `created_at` — date and time created.
-- `updated_at` — date and time last updated.
-
-Relationship:
-
-- One IssueCategory can have many TroubleshootingRules.
-- One FaultArea can have many TroubleshootingRules.
-- A rule may apply to a general category even when no specific FaultArea is selected.
-
----
-
-### 5. IssueReport
-
-Purpose: stores the driver’s reported issue and the troubleshooting result.
-
-Main fields:
-
-- `driver` — foreign key to `User`; the driver who reported the issue.
-- `vehicle` — foreign key to `Vehicle`; the affected vehicle.
-- `issue_category` — foreign key to `IssueCategory`.
-- `possible_fault_area` — optional foreign key to `FaultArea`.
-- `description` — driver’s free-text description of the problem.
-- `symptoms` — symptoms selected or entered by the driver.
-- `location_latitude` — optional latitude of the reported location.
-- `location_longitude` — optional longitude of the reported location.
-- `location_text` — optional readable location or address.
-- `troubleshooting_result` — summary of the system’s result.
-- `recommended_action` — safe action recommended to the driver.
-- `severity_level` — low, medium, high, or emergency.
-- `is_resolved` — whether the driver reports that the issue was solved.
-- `assistance_requested` — whether the driver chose to request provider assistance.
-- `created_at` — date and time reported.
-- `updated_at` — date and time last updated.
-
-Relationship:
-
-- One Driver can create many IssueReports.
-- One Vehicle can have many IssueReports.
-- One IssueReport may lead to zero or many ServiceRequests, but normally one active request is expected.
-- An IssueReport can exist without any ServiceRequest.
-
----
-
-### 6. ProviderProfile
-
-Purpose: stores provider information for users whose role is Provider.
-
-Main fields:
-
-- `user` — one-to-one relationship with `User`.
-- `business_name` — garage or service-provider business name.
-- `provider_type` — garage, mechanic, towing provider, battery service, tyre service, or another provider type.
-- `business_registration_number` — optional business registration reference.
-- `description` — short description of services.
-- `contact_phone` — business contact number.
-- `service_area_text` — area served by the provider.
-- `base_latitude` — provider base location latitude.
-- `base_longitude` — provider base location longitude.
-- `is_available` — whether the provider is currently available to receive requests.
-- `is_verified` — whether an administrator has approved the provider profile.
-- `average_rating` — later calculated or stored rating summary.
-- `created_at` — date and time created.
-- `updated_at` — date and time last updated.
-
-Relationship:
-
-- One Provider User has one ProviderProfile.
-- One ProviderProfile can have many ProviderCapabilities.
-- One ProviderProfile can receive many ServiceRequests and ProviderMatches.
-
----
-
-### 7. ProviderCapability
-
-Purpose: records which vehicle issues, fault areas, vehicle types, or services a provider can handle.
-
-Main fields:
-
-- `provider` — foreign key to `ProviderProfile`.
-- `issue_category` — foreign key to `IssueCategory`.
-- `fault_area` — optional foreign key to `FaultArea`.
-- `vehicle_type` — optional supported vehicle type.
-- `vehicle_make` — optional supported vehicle make.
-- `service_description` — extra description of the capability.
-- `is_active` — indicates whether this capability is currently offered.
-
-Relationship:
-
-- One ProviderProfile can have many ProviderCapabilities.
-- A ProviderCapability can match a broad issue category or a specific fault area.
-
----
-
-### 8. ServiceRequest
-
-Purpose: records the actual roadside assistance request.
-
-Main fields:
-
-- `driver` — foreign key to `User`; the driver requesting help.
-- `issue_report` — optional foreign key to `IssueReport`.
-- `vehicle` — foreign key to `Vehicle`.
-- `issue_category` — foreign key to `IssueCategory`.
-- `possible_fault_area` — optional foreign key to `FaultArea`.
-- `assigned_provider` — optional foreign key to `ProviderProfile`.
-- `request_type` — diagnostic follow-up, direct assistance, towing, tyre help, battery help, or similar.
-- `problem_summary` — concise request summary.
-- `location_latitude` — latitude for this specific service request.
-- `location_longitude` — longitude for this specific service request.
-- `location_text` — readable location or address.
-- `status` — current request status.
-- `driver_contact_confirmed` — records that the driver permits contact for the request.
-- `requested_at` — date and time requested.
-- `accepted_at` — date and time accepted, if accepted.
-- `completed_at` — date and time completed, if completed.
-- `cancelled_at` — date and time cancelled, if cancelled.
-- `updated_at` — date and time last updated.
-
-Suggested status values:
-
-- pending
-- matching
-- assigned
-- accepted
-- provider_en_route
-- arrived
-- in_progress
-- completed
-- cancelled
-- rejected
-
-Relationship:
-
-- One Driver can create many ServiceRequests.
-- One ServiceRequest may be created from one IssueReport, or directly without an IssueReport.
-- One ServiceRequest can be assigned to zero or one ProviderProfile at a time.
-- One ServiceRequest has many RequestStatusHistory records.
-- One ServiceRequest can have many ProviderMatch records.
-- One completed ServiceRequest may later have one PaymentRecord and one Feedback record.
-
----
-
-### 9. RequestStatusHistory
-
-Purpose: records the timeline of changes to a ServiceRequest.
-
-Main fields:
-
-- `service_request` — foreign key to `ServiceRequest`.
-- `old_status` — previous request status.
-- `new_status` — new request status.
-- `changed_by` — optional foreign key to `User`; identifies who made the change.
-- `note` — optional explanation, such as cancellation reason.
-- `created_at` — date and time of the status change.
-
-Relationship:
-
-- One ServiceRequest has many RequestStatusHistory records.
-- This provides an audit trail showing the request journey.
-
----
-
-### 10. ProviderMatch
-
-Purpose: records providers considered by the rule-based matching system.
-
-Main fields:
-
-- `service_request` — foreign key to `ServiceRequest`.
-- `provider` — foreign key to `ProviderProfile`.
-- `match_score` — numeric score calculated by matching rules.
-- `match_reason` — readable explanation, such as matching issue category and provider capability.
-- `distance_km` — optional calculated distance.
-- `availability_score` — score based on provider availability.
-- `capability_score` — score based on issue, fault area, and vehicle compatibility.
-- `is_selected` — whether this provider was selected or assigned.
-- `provider_response` — pending, accepted, rejected, or expired.
-- `created_at` — date and time match was created.
-- `responded_at` — date and time provider responded.
-
-Relationship:
-
-- One ServiceRequest can have many ProviderMatches.
-- One ProviderProfile can appear in many ProviderMatches.
-- Normally only one match should be marked as selected for an active request.
-
----
-
-### 11. PaymentRecord
-
-Purpose: stores Stripe test-payment information in a later phase.
-
-Main fields:
-
-- `service_request` — one-to-one relationship with `ServiceRequest`.
-- `driver` — foreign key to `User`.
-- `provider` — optional foreign key to `ProviderProfile`.
-- `amount` — payment amount.
-- `currency` — currency code, for example LKR.
-- `payment_status` — pending, paid, failed, refunded, or cancelled.
-- `stripe_payment_intent_id` — Stripe payment reference.
-- `paid_at` — date and time payment succeeded.
-- `created_at` — date and time created.
-- `updated_at` — date and time last updated.
-
-Important security note:
-
-- Never store card number, CVV, or full card details in the RoadAssist database.
-- Stripe handles sensitive card data.
-
-Relationship:
-
-- One ServiceRequest has zero or one PaymentRecord.
-- This model is planned for a later Stripe test-payment phase.
-
----
-
-### 12. Feedback
-
-Purpose: stores driver feedback after assistance is completed.
-
-Main fields:
-
-- `service_request` — one-to-one relationship with `ServiceRequest`.
-- `driver` — foreign key to `User`.
-- `provider` — foreign key to `ProviderProfile`.
-- `rating` — rating, normally 1 to 5.
-- `comment` — optional written feedback.
-- `created_at` — date and time submitted.
-- `updated_at` — date and time last updated.
-
-Relationship:
-
-- One completed ServiceRequest has zero or one Feedback record.
-- One ProviderProfile can receive many Feedback records.
-
----
-
-## Main Model Relationships
-
-User (Driver)
-  ├── Vehicle
-  ├── IssueReport
-  └── ServiceRequest
-
-IssueCategory
-  ├── FaultArea
-  ├── TroubleshootingRule
-  ├── IssueReport
-  ├── ProviderCapability
-  └── ServiceRequest
-
-Vehicle
-  ├── IssueReport
-  └── ServiceRequest
-
-IssueReport
-  └── ServiceRequest (optional)
-
-User (Provider)
-  └── ProviderProfile
-        ├── ProviderCapability
-        ├── ServiceRequest (assigned provider)
-        ├── ProviderMatch
-        └── Feedback
-
-ServiceRequest
-  ├── RequestStatusHistory
-  ├── ProviderMatch
-  ├── PaymentRecord (later)
-  └── Feedback (later)
-
----
-
-## Why IssueReport and ServiceRequest Are Separate
-
-`IssueReport` records a vehicle problem and the result of rule-based troubleshooting.
-
-A driver can:
-
-1. Report an issue.
-2. Receive safe troubleshooting guidance.
-3. Mark the issue as resolved.
-4. Leave without asking for provider assistance.
-
-In this situation, an `IssueReport` exists but there is no `ServiceRequest`.
-
-`ServiceRequest` exists only when the driver wants actual assistance. It may be created:
-
-- after an `IssueReport` and unsuccessful troubleshooting; or
-- directly, when the driver skips troubleshooting.
-
-This separation prevents the database from treating every issue report as a paid or provider-related assistance request.
-
----
-
-## Provider Privacy and Access Rules
-
-A provider should see only the information required to decide whether they can help and to provide assistance.
-
-### Provider can see after receiving or being assigned a request
-
-- Service request identifier.
-- Vehicle make, model, year, type, and relevant fuel type.
-- Issue category, possible fault area, symptoms, and problem summary.
-- Safety-relevant troubleshooting result.
-- Service location needed to travel to the driver.
-- Driver contact details only after the provider is selected or assigned.
-- Current request status and relevant request timeline.
-
-
-### Provider should not see
-
-- Driver password or password-related information.
-- Driver email verification details.
-- Other drivers’ data.
-- Other providers’ private information.
-- Full account history unrelated to the request.
-- Payment card details, CVV, or Stripe-sensitive payment data.
-- Private internal administrator notes.
-- Exact location before the provider is selected, unless the matching process requires limited location data and the driver has consented.
-
-The API will later enforce these access rules. A provider must only access requests assigned to that provider or explicitly offered to that provider.
-
----
-
-## Planned Django Apps
-
-- `accounts` — already created; user accounts and roles.
-- `vehicles` — Vehicle model.
-- `diagnostics` — IssueCategory, FaultArea, TroubleshootingRule, and IssueReport.
-- `providers` — ProviderProfile and ProviderCapability.
-- `service_requests` — ServiceRequest and RequestStatusHistory.
-- `matching` — ProviderMatch and matching logic.
-- `payments` — PaymentRecord and Stripe integration later.
-- `feedback` — Feedback model later.
-
----
-
-## Recommended Build Order
-
-1. Build `vehicles` first because IssueReports and ServiceRequests need vehicle details.
-2. Build `diagnostics` next because rule-based troubleshooting is the core project feature.
-3. Build `providers` to store provider profiles and capabilities.
-4. Build `service_requests` after diagnostics and providers exist.
-5. Build `matching` after ServiceRequest and ProviderCapability are available.
-6. Add payments and feedback only after the core request flow works.
-
+The original plan also considered additional concepts, such as Feedback. Conceptual entries are not automatically equivalent to implemented tables; the current Django models and migrations remain the source of truth for exact fields and relationships.

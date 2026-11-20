@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import '../../config/app_theme.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
@@ -107,7 +109,7 @@ class _AccountEditingScreenState extends State<AccountEditingScreen> {
         _phone.text = details.phoneNumber;
         _detailsLoaded = true;
         _reviewBeforeRetry = false;
-        _notice = 'These are your currently saved details.';
+        _notice = null; // The pre-filled fields already show saved details.
       });
     } catch (error) {
       if (_current) {
@@ -431,9 +433,16 @@ class _AccountEditingScreenState extends State<AccountEditingScreen> {
     return PopScope(
       canPop: !_emailChanged,
       child: Scaffold(
-        appBar: AppBar(title: const Text('Edit account')),
-        body: SafeArea(
-          child: Center(
+        backgroundColor: AppTheme.pageColor,
+        appBar: AppBar(
+          backgroundColor: AppTheme.headerColor,
+          shape: AppTheme.headerBorder,
+          title: const Text('Edit account'),
+        ),
+        body: DecoratedBox(
+          decoration: AppTheme.pageGlow,
+          child: SafeArea(
+            child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 560),
               child: ListView(
@@ -443,18 +452,24 @@ class _AccountEditingScreenState extends State<AccountEditingScreen> {
                   if (_error != null)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 12),
-                      child: Text(
-                        _error!,
-                        key: const Key('account_edit_error'),
-                        style: TextStyle(color: colors.error),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          _error!,
+                          key: const Key('account_edit_error'),
+                          style: TextStyle(color: colors.error),
+                        ),
                       ),
                     ),
                   if (_notice != null)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 12),
-                      child: Text(
-                        _notice!,
-                        key: const Key('account_edit_notice'),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          _notice!,
+                          key: const Key('account_edit_notice'),
+                        ),
                       ),
                     ),
                   if (_emailChanged)
@@ -474,11 +489,7 @@ class _AccountEditingScreenState extends State<AccountEditingScreen> {
                     ])
                   else ...[
                     _section('Personal details', [
-                      const Text(
-                        'Update the username displayed on your profile and '
-                        'your contact number. Your account type stays the same.',
-                      ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 4),
                       _field(
                         'Username',
                         _username,
@@ -513,12 +524,20 @@ class _AccountEditingScreenState extends State<AccountEditingScreen> {
                       ),
                     ]),
                     _section('Change verified email', [
-                      Text('Current email: ${user.email}'),
+                      Text(
+                        'Current email',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 4),
+                      SelectableText(
+                        user.email,
+                        style: Theme.of(context).textTheme.bodyLarge
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
                       const SizedBox(height: 8),
                       const Text(
-                        'Only accounts with an already verified email can '
-                        'use this feature. Your current email remains active '
-                        'until you verify the new address.',
+                        'Your current email remains active until the new '
+                        'address is verified.',
                       ),
                       const SizedBox(height: 16),
                       if (!_codeSent) ...[
@@ -575,7 +594,9 @@ class _AccountEditingScreenState extends State<AccountEditingScreen> {
                           child: const Text('I already received a code'),
                         ),
                       ] else ...[
-                        Text('Code sent to: ${_newEmail.text.trim()}'),
+                        const Text(
+                          'Enter the verification code for your new email.',
+                        ),
                         const SizedBox(height: 12),
                         _field(
                           'Eight-digit verification code',
@@ -611,6 +632,7 @@ class _AccountEditingScreenState extends State<AccountEditingScreen> {
               ),
             ),
           ),
+        ),
         ),
       ),
     );

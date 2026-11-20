@@ -505,8 +505,8 @@ class _BreakdownLocationPickerState extends State<BreakdownLocationPicker> {
         Text('Breakdown location', style: theme.textTheme.titleLarge),
         const SizedBox(height: 8),
         const Text(
-          'Choose where your VEHICLE is stopped, not necessarily where '
-          'your phone is now. Check the map before confirming.',
+          'Choose where your vehicle is stopped, not just where your phone is. '
+          'Check the pin before continuing.',
         ),
         const SizedBox(height: 12),
         FilledButton.icon(
@@ -730,8 +730,8 @@ class _BreakdownLocationPickerState extends State<BreakdownLocationPicker> {
         const SizedBox(height: 12),
         if (selection == null)
           const Text(
-            'No breakdown location selected. The map starts over Colombo '
-            'only as a browsing reference; it is NOT your current location.',
+            'No breakdown location selected yet. The map starts over Colombo '
+            'as a reference only, not your current location.',
             key: Key('breakdown_location_unselected'),
           )
         else ...[

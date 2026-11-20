@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../services/driver_location_service.dart';
 import 'breakdown_location_picker.dart';
+import '../../widgets/breakdown_location_panel.dart';
 
 /// Reviewed local form data. This is NOT a saved IssueReport or ServiceRequest.
 /// D4D will attach a trusted IssueReport ID and create the assistance request.
@@ -234,17 +235,11 @@ class AssistanceDetailsScreenState extends State<AssistanceDetailsScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          'Breakdown location',
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
-        const SizedBox(height: 6),
-        Text(
-          selected.displayLabel,
-          key: selected.selectedPlaceLabel != null
+        BreakdownLocationPanel(
+          location: selected.displayLabel,
+          locationKey: selected.selectedPlaceLabel != null
               ? const Key('assistance_selected_place_label')
               : const Key('assistance_selected_location_description'),
-          style: Theme.of(context).textTheme.bodyMedium,
         ),
         if (selected.needsExtraReview)
           const Padding(
@@ -278,15 +273,19 @@ class AssistanceDetailsScreenState extends State<AssistanceDetailsScreen> {
         _locationSummary(allowEdit: true),
         const SizedBox(height: 18),
         Text(
+          'Assistance details',
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        const SizedBox(height: 6),
+        Text(
           'Roadside assistance / assessment',
           key: const Key('assistance_type_fixed'),
-          style: Theme.of(context).textTheme.titleMedium,
+          style: Theme.of(context).textTheme.labelLarge,
         ),
         const SizedBox(height: 8),
         const Text(
-          'Request a garage or mechanic to assess the problem. '
-          'On-site repairs are not guaranteed. '
-          'RoadAssist does not book vehicle transport.',
+          'A garage can assess your vehicle. Repairs are not guaranteed; '
+          'towing is not booked through RoadAssist.',
           key: Key('assistance_type_description'),
         ),
         const SizedBox(height: 16),
@@ -314,10 +313,9 @@ class AssistanceDetailsScreenState extends State<AssistanceDetailsScreen> {
           minLines: 2,
           maxLines: 3,
           decoration: const InputDecoration(
-            labelText: 'Additional landmark or address (required)',
+            labelText: 'Landmark or address (required)',
             hintText: 'e.g. near the main gate or bus stop',
-            helperText:
-                'Your directions are separate from the selected place or pin.',
+
             border: OutlineInputBorder(),
           ),
         ),
@@ -330,7 +328,7 @@ class AssistanceDetailsScreenState extends State<AssistanceDetailsScreen> {
           minLines: 2,
           maxLines: 3,
           decoration: const InputDecoration(
-            labelText: 'Extra directions or notes (optional)',
+            labelText: 'Extra notes (optional)',
             border: OutlineInputBorder(),
           ),
         ),
@@ -346,9 +344,23 @@ class AssistanceDetailsScreenState extends State<AssistanceDetailsScreen> {
         FilledButton(
           key: const Key('assistance_review_button'),
           onPressed: _current ? _review : null,
-          child: const Text('Review request details'),
+          child: const Text('Review details'),
         ),
       ],
+    );
+  }
+
+  Widget _reviewField(String label, String value) {
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: '$label: ',
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+          TextSpan(text: value),
+        ],
+      ),
     );
   }
 
@@ -360,22 +372,22 @@ class AssistanceDetailsScreenState extends State<AssistanceDetailsScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          'Review before proceeding',
+          'Review your details',
           style: Theme.of(context).textTheme.titleLarge,
         ),
         const SizedBox(height: 12),
         _locationSummary(allowEdit: true),
         const SizedBox(height: 12),
-        const Text('Assistance: Roadside assistance / assessment'),
+        _reviewField('Assistance', 'Roadside assessment'),
         if (description.isNotEmpty) ...[
           const SizedBox(height: 8),
-          Text('Problem: $description'),
+          _reviewField('Problem', description),
         ],
         const SizedBox(height: 8),
-        Text('Additional landmark (driver-entered): $address'),
+        _reviewField('Landmark', address),
         if (notes.isNotEmpty) ...[
           const SizedBox(height: 8),
-          Text('Additional notes: $notes'),
+          _reviewField('Notes', notes),
         ],
         const SizedBox(height: 12),
         TextButton.icon(
@@ -408,7 +420,7 @@ class AssistanceDetailsScreenState extends State<AssistanceDetailsScreen> {
         FilledButton(
           key: const Key('assistance_confirm_details'),
           onPressed: _current && _acknowledged ? _confirm : null,
-          child: const Text('Confirm these details'),
+          child: const Text('Continue to send'),
         ),
       ],
     );
@@ -442,10 +454,31 @@ class AssistanceDetailsScreenState extends State<AssistanceDetailsScreen> {
         const SizedBox(height: 14),
         _summary(context),
         const SizedBox(height: 14),
-        const Text(
-          'Safety first: stay away from traffic and hazardous vehicle parts. '
-          'If there is immediate danger, contact emergency services. '
-          'This form does not establish that the vehicle is safe to drive.',
+        Container(
+          key: const Key('assistance_safety_notice'),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFFF2DA),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFFE5B45E), width: 1.3),
+          ),
+          child: const Text.rich(
+            TextSpan(
+              style: TextStyle(color: Color(0xFF493920)),
+              children: [
+                TextSpan(
+                  text: 'Safety first: ',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                TextSpan(
+                  text:
+                      'Stay away from traffic and hazardous vehicle parts. '
+                      'If there is immediate danger, contact emergency services. '
+                      'This form does not establish that the vehicle is safe to drive.',
+                ),
+              ],
+            ),
+          ),
         ),
         const SizedBox(height: 18),
         switch (_step) {

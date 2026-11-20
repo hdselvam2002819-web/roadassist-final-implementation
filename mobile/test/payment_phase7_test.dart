@@ -67,12 +67,16 @@ class _Service extends DriverRequestsService {
   _Service() : super(_Api());
   DriverRequestInfo row = _request('pending');
   int checkoutCalls = 0;
+  int detailCalls = 0;
 
   @override
   Future<List<DriverRequestInfo>> listRequests() async => [row];
 
   @override
-  Future<DriverRequestInfo> requestDetail(int id) async => row;
+  Future<DriverRequestInfo> requestDetail(int id) async {
+    detailCalls++;
+    return row;
+  }
 
   @override
   Future<Uri> createCheckout(int requestId) async {
@@ -158,12 +162,45 @@ void main() {
     expect(opened?.host, 'checkout.stripe.com');
   });
 
+  testWidgets('Failed browser launch offers a GET-only status check', (
+    tester,
+  ) async {
+    final service = _Service();
+    await _show(tester, service, (_) async => false);
+    final pay = find.byKey(const Key('driver_request_pay_button'));
+    await tester.ensureVisible(pay);
+    await tester.tap(pay);
+    await tester.pumpAndSettle();
+    expect(service.checkoutCalls, 1);
+    final check = find.byKey(const Key('driver_request_check_payment_status'));
+    expect(check, findsOneWidget);
+    expect(
+      find.textContaining('Could not open the payment browser'),
+      findsOneWidget,
+    );
+    final readsBefore = service.detailCalls;
+    // Reconciliation must not create another Checkout session.
+    service.row = _request('paid');
+    await tester.ensureVisible(check);
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(service.detailCalls, readsBefore + 1);
+    expect(service.checkoutCalls, 1);
+    expect(find.byKey(const Key('driver_request_pay_button')), findsNothing);
+    expect(find.text('Paid'), findsWidgets);
+  });
+
   testWidgets('Paid request has verified label and no payment button', (
     tester,
   ) async {
     final service = _Service()..row = _request('paid');
     await _show(tester, service, (_) async => true);
     expect(find.text('Paid'), findsWidgets);
+    final paidChip = tester.widget<Chip>(
+      find.byKey(const Key('driver_request_status_28')),
+    );
+    expect(paidChip.backgroundColor, const Color(0xFFDFF4E6));
+    expect(paidChip.labelStyle?.fontWeight, FontWeight.w700);
 
     expect(find.byKey(const Key('driver_request_payment_paid')), findsNothing);
 
@@ -175,7 +212,10 @@ void main() {
   testWidgets('Confirmed zero charge has no payment button', (tester) async {
     final service = _Service()..row = _request('no_charge', charge: '0.00');
     await _show(tester, service, (_) async => true);
-    expect(find.textContaining('No online payment is needed'), findsOneWidget);
+    expect(
+      find.textContaining('No payment needed for this service'),
+      findsOneWidget,
+    );
     expect(find.byKey(const Key('driver_request_pay_button')), findsNothing);
   });
 }

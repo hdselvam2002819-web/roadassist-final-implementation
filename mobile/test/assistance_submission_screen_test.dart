@@ -213,8 +213,8 @@ void main() {
         expect(
           find.text(
             searched
-                ? 'Breakdown location: Fixture searched place'
-                : 'Breakdown location: Coordinates: 6.914000, 79.965000',
+                ? 'Fixture searched place'
+                : 'Coordinates: 6.914000, 79.965000',
           ),
           findsOneWidget,
         );

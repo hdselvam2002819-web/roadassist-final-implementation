@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../services/assistance_service.dart';
 import '../../services/assistance_submission_coordinator.dart';
 import 'assistance_details_screen.dart';
+import '../../widgets/breakdown_location_panel.dart';
 
 /// Final, deliberate submission step after D4C.5 confirms a location and form.
 /// No HTTP request occurs until the driver taps Send assistance request.
@@ -322,8 +323,7 @@ class AssistanceSubmissionScreenState
             ),
             const SizedBox(height: 12),
             const Text(
-              'Your roadside assistance request has been recorded. '
-              'Check My Requests for provider availability and status updates.',
+              'Request sent. Track garage responses and updates in My Requests.',
               key: Key('assistance_provider_status_message'),
               textAlign: TextAlign.center,
             ),
@@ -341,8 +341,8 @@ class AssistanceSubmissionScreenState
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const Text(
-              'No assistance request has been sent. Send only after checking '
-              'your vehicle, breakdown pin and assistance type.',
+              'Check the vehicle, breakdown pin and assistance type '
+              'before sending.',
               key: Key('assistance_send_warning'),
             ),
             const SizedBox(height: 14),
@@ -350,7 +350,7 @@ class AssistanceSubmissionScreenState
               key: const Key('assistance_send_request'),
               onPressed: _canAct ? () => unawaited(_start()) : null,
               icon: const Icon(Icons.send_outlined),
-              label: const Text('Send assistance request'),
+              label: const Text('Send request'),
             ),
           ],
         );
@@ -456,6 +456,19 @@ class AssistanceSubmissionScreenState
     }
   }
 
+  Widget _summaryField(String label, String value, {Key? key}) => Text.rich(
+    TextSpan(
+      children: [
+        TextSpan(
+          text: '$label: ',
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+        TextSpan(text: value),
+      ],
+    ),
+    key: key,
+  );
+
   @override
   Widget build(BuildContext context) {
     if (!widget.isSessionCurrent()) {
@@ -518,26 +531,33 @@ class AssistanceSubmissionScreenState
           style: Theme.of(context).textTheme.headlineSmall,
         ),
         const SizedBox(height: 12),
-        Text(
-          'Problem: ${details.problemDescription.isEmpty ? 'See saved diagnostic report' : details.problemDescription}',
+        _summaryField(
+          'Problem',
+          details.problemDescription.isEmpty
+              ? 'See saved diagnostic report'
+              : details.problemDescription,
         ),
         const SizedBox(height: 8),
-        Text(
-          'Type: ${details.assistanceType == 'assessment' ? 'Roadside assistance / assessment' : 'Recovery / towing'}',
+        _summaryField(
+          'Type',
+          details.assistanceType == 'assessment'
+              ? 'Roadside assistance / assessment'
+              : 'Recovery / towing',
         ),
-        const SizedBox(height: 8),
-        Text(
-          'Breakdown location: ${details.location.displayLabel}',
-          key: const Key('assistance_submission_location'),
+        const SizedBox(height: 12),
+        BreakdownLocationPanel(
+          location: details.location.displayLabel,
+          locationKey: const Key('assistance_submission_location'),
         ),
-        const SizedBox(height: 8),
-        Text(
-          'Additional landmark (driver-entered): ${details.breakdownAddress}',
+        const SizedBox(height: 10),
+        _summaryField(
+          'Landmark',
+          details.breakdownAddress,
           key: const Key('assistance_submission_landmark'),
         ),
         if (details.driverNotes.isNotEmpty) ...[
           const SizedBox(height: 8),
-          Text('Notes: ${details.driverNotes}'),
+          _summaryField('Notes', details.driverNotes),
         ],
         const SizedBox(height: 16),
         if (_busy) const LinearProgressIndicator(),

@@ -14,15 +14,17 @@ String _coordinates(double latitude, double longitude) {
   return '${latitude.toStringAsFixed(6)},${longitude.toStringAsFixed(6)}';
 }
 
-/// Android's geo intent lets an installed compatible maps app display a pin.
+/// Legacy geo URI builder kept for compatibility with older code/tests.
+/// Do not use this for the Provider's navigation button: Android's geo
+/// search can resolve a nearby business instead of the exact breakdown pin.
 Uri breakdownGeoUri(double latitude, double longitude) => Uri(
   scheme: 'geo',
   path: '0,0',
   queryParameters: {'q': _coordinates(latitude, longitude)},
 );
 
-/// Fallback when no installed app handles the geo intent. Google Maps
-/// directions can be opened by a browser or a supported external maps app.
+/// Legacy directions helper retained for compatibility. The Provider's
+/// "Open breakdown in Maps" action does not use this URL.
 Uri breakdownDirectionsUri(double latitude, double longitude) =>
     Uri.https('www.google.com', '/maps/dir/', {
       'api': '1',
@@ -30,23 +32,27 @@ Uri breakdownDirectionsUri(double latitude, double longitude) =>
       'travelmode': 'driving',
     });
 
+/// Opens an exact saved breakdown coordinate as a map pin, without starting
+/// route planning. The user may choose Directions separately in Google Maps.
+/// A nearby business name shown by Maps is not authoritative; the saved
+/// latitude/longitude remains the source of truth for the reported pin.
+Uri breakdownMapUri(double latitude, double longitude) => Uri.https(
+  'www.google.com',
+  '/maps/search/',
+  {'api': '1', 'query': _coordinates(latitude, longitude)},
+);
+
 /// Only called after job acceptance, from a user tap. Never auto-navigate.
-Future<bool> openBreakdownInMaps(double latitude, double longitude) async {
+/// [openUrl] is injectable for tests and does not launch Maps by itself.
+Future<bool> openBreakdownInMaps(
+  double latitude,
+  double longitude, {
+  Future<bool> Function(Uri)? openUrl,
+}) async {
   try {
-    if (await launchUrl(
-      breakdownGeoUri(latitude, longitude),
-      mode: LaunchMode.externalApplication,
-    )) {
-      return true;
-    }
-  } catch (_) {
-    // Some devices have no installed application that handles geo: URIs.
-  }
-  try {
-    return await launchUrl(
-      breakdownDirectionsUri(latitude, longitude),
-      mode: LaunchMode.externalApplication,
-    );
+    final pin = breakdownMapUri(latitude, longitude);
+    if (openUrl != null) return await openUrl(pin);
+    return await launchUrl(pin, mode: LaunchMode.externalApplication);
   } catch (_) {
     return false;
   }

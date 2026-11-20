@@ -11,6 +11,7 @@ import 'package:roadassist_mobile/services/token_storage_service.dart';
 DriverRequestInfo _request({
   int id = 28,
   String status = 'matched',
+  String? paymentStatus,
   bool accepted = false,
   String vehicleLabel = 'Toyota Aqua · CAR-1717',
   String? assistanceType = 'assessment',
@@ -50,6 +51,7 @@ DriverRequestInfo _request({
         )
       : null,
   paymentEligible: status == 'completed',
+  paymentStatus: paymentStatus,
   finalServiceCharge: finalServiceCharge,
   serviceChargeCurrency: finalServiceCharge == null ? null : 'LKR',
   serviceChargeRevision: serviceChargeRevision,
@@ -178,7 +180,7 @@ class _Harness {
   int homeBack = 0;
   final busyChanges = <bool>[];
 
-  Future<void> mount(WidgetTester tester, {double textScale = 1}) async {
+  Future<void> mount(WidgetTester tester, {double textScale = 1, int initialTab = 0}) async {
     await tester.pumpWidget(
       MaterialApp(
         builder: (context, child) => MediaQuery(
@@ -190,6 +192,7 @@ class _Harness {
           body: SingleChildScrollView(
             padding: const EdgeInsets.all(12),
             child: MyRequestsScreen(
+              initialTab: initialTab,
               service: service,
               isSessionCurrent: () => current,
               onReportBreakdown: () => reportClicks++,
@@ -263,7 +266,7 @@ void main() {
     await h.mount(tester);
     await _tap(tester, 'driver_request_open_28');
 
-    expect(find.text('Fixture searched place'), findsOneWidget);
+    expect(find.text('Fixture searched place'), findsWidgets);
     expect(find.text('Near the bridge'), findsOneWidget);
     expect(find.text('Landmark'), findsOneWidget);
     expect(find.text('6.914000, 79.965000'), findsNothing);
@@ -302,8 +305,22 @@ void main() {
         expect(find.textContaining(RegExp(r'Request\s*#\s*\d+')), findsNothing);
         expect(tester.widget<Text>(vehicle).data, 'Toyota Aqua · CAR-1717');
         expect(tester.widget<Text>(date).data, '11 Nov 2026 · 9:18 PM');
+        expect(
+          find.byKey(const Key('driver_request_location_28')),
+          findsOneWidget,
+        );
 
         final badge = find.byKey(const Key('driver_request_status_28'));
+        if (status == 'cancelled') {
+          final cancelledChip = tester.widget<Chip>(badge);
+          expect(cancelledChip.backgroundColor, const Color(0xFFFCE6EA));
+          expect(cancelledChip.labelStyle?.fontWeight, FontWeight.w700);
+        }
+        if (status == 'matched') {
+          final pendingChip = tester.widget<Chip>(badge);
+          expect(pendingChip.backgroundColor, const Color(0xFFFFE2AA));
+          expect(pendingChip.labelStyle?.fontWeight, FontWeight.w700);
+        }
         expect(
           find.descendant(
             of: badge,
@@ -363,6 +380,28 @@ void main() {
     );
   }
 
+  testWidgets('Driver Home quick links start on Active or Done without POST', (
+    tester,
+  ) async {
+    for (final tab in [1, 2]) {
+      final h = _Harness();
+      h.service.rows = [
+        _request(id: 901, status: 'matched'),
+        _request(id: 902, status: 'accepted', accepted: true),
+        _request(id: 903, status: 'completed', accepted: true,
+            paymentStatus: 'paid'),
+      ];
+      await h.mount(tester, initialTab: tab);
+      expect(find.byKey(Key('driver_request_card_${tab == 1 ? 902 : 903}')),
+          findsOneWidget);
+      expect(find.byKey(const Key('driver_request_card_901')), findsNothing);
+      expect(h.service.cancelCalls, 0);
+      expect(h.service.completionCalls, 0);
+      expect(h.service.retryCalls, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
   testWidgets('New Active Done filters never mix status groups', (
     tester,
   ) async {
@@ -390,6 +429,73 @@ void main() {
     expect(find.byKey(const Key('driver_request_card_32')), findsOneWidget);
     expect(find.byKey(const Key('driver_request_card_33')), findsOneWidget);
     expect(find.byKey(const Key('driver_request_card_30')), findsNothing);
+    expect(h.service.cancelCalls, 0);
+    expect(h.service.completionCalls, 0);
+  });
+
+  testWidgets('Done sorts paid before other completed and cancelled, newest first', (
+    tester,
+  ) async {
+    final h = _Harness();
+    // The service returns a deliberately mixed list. This is display order
+    // only: no server mutation and New / Active remain untouched.
+    h.service.rows = [
+      _request(
+        id: 41,
+        status: 'cancelled',
+        requestedAt: DateTime.utc(2026, 11, 20),
+      ),
+      _request(
+        id: 42,
+        status: 'completed',
+        accepted: true,
+        paymentStatus: 'paid',
+        requestedAt: DateTime.utc(2026, 11, 18),
+      ),
+      _request(
+        id: 43,
+        status: 'completed',
+        accepted: true,
+        paymentStatus: 'paid',
+        requestedAt: DateTime.utc(2026, 11, 19),
+      ),
+      _request(
+        id: 44,
+        status: 'completed',
+        accepted: true,
+        paymentStatus: 'pending',
+        requestedAt: DateTime.utc(2026, 11, 17),
+      ),
+      _request(
+        id: 45,
+        status: 'cancelled',
+        requestedAt: DateTime.utc(2026, 11, 21),
+      ),
+    ];
+    await h.mount(tester);
+    await _tab(tester, 'Done');
+    expect(find.text('Done (5)'), findsOneWidget);
+
+    final cards = tester.widgetList<Card>(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Card &&
+            widget.key is ValueKey<String> &&
+            (widget.key! as ValueKey<String>)
+                .value
+                .startsWith('driver_request_card_'),
+      ),
+    );
+    expect(
+      [for (final card in cards) (card.key! as ValueKey<String>).value],
+      [
+        'driver_request_card_43',
+        'driver_request_card_42',
+        'driver_request_card_44',
+        'driver_request_card_45',
+        'driver_request_card_41',
+      ],
+    );
     expect(h.service.cancelCalls, 0);
     expect(h.service.completionCalls, 0);
   });
@@ -456,7 +562,7 @@ void main() {
     expect(h.service.detailIds, [28]);
     expect(find.textContaining(RegExp(r'Request\s*#\s*\d+')), findsNothing);
     expect(find.text('Near the bridge'), findsOneWidget);
-    expect(find.text('Coordinates: 6.914000, 79.965000'), findsOneWidget);
+    expect(find.text('Coordinates: 6.914000, 79.965000'), findsWidgets);
     expect(find.text('Technical location details'), findsNothing);
     expect(find.byKey(const Key('driver_request_no_provider')), findsOneWidget);
     // The new screen intentionally collapses historical detail until asked.
@@ -1080,6 +1186,9 @@ void main() {
       find.descendant(of: badge, matching: find.text('Payment pending')),
       findsOneWidget,
     );
+    final pendingChip = tester.widget<Chip>(badge);
+    expect(pendingChip.backgroundColor, const Color(0xFFFFF1D9));
+    expect(pendingChip.labelStyle?.fontWeight, FontWeight.w700);
     await _tap(tester, 'driver_request_open_28');
     expect(
       find.byKey(const Key('driver_request_payment_pending')),

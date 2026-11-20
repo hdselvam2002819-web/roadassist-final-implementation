@@ -120,7 +120,13 @@ class _ProviderCapabilityEditorState extends State<ProviderCapabilityEditor> {
       ),
       content: SizedBox(
         width: 500,
-        height: MediaQuery.sizeOf(context).height * 0.55,
+        // Account for the on-screen keyboard so Save stays reachable.
+        height:
+            ((MediaQuery.sizeOf(context).height -
+                        MediaQuery.viewInsetsOf(context).bottom) *
+                    0.52)
+                .clamp(160.0, 430.0)
+                .toDouble(),
         child: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -291,10 +297,10 @@ class _ProviderCapabilityEditorState extends State<ProviderCapabilityEditor> {
               const SizedBox(height: 8),
               Text(
                 _editing
-                    ? 'Editing service coverage may require another administrator '
-                          'approval. Existing accepted jobs are unaffected.'
-                    : 'All selected issue categories will be saved together. '
-                          'If coverage differs, make separate declarations.',
+                    ? 'Changes can affect matching and availability. Garage '
+                          'approval stays the same; active jobs are unaffected.'
+                    : 'Selected categories share these makes and fuels. '
+                          'Create separate entries if coverage differs.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],

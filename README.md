@@ -1,188 +1,117 @@
-# RoadAssist Final Implementation
-
-## Project Title
+# RoadAssist
 
 **A Rule-Based Roadside Assistance and Diagnostic Matching System for Urban Drivers**
 
-## Project Overview
+RoadAssist is an Android application that helps drivers respond to vehicle breakdowns through structured, rule-based diagnostic guidance and connections to suitable roadside assistance providers. It brings vehicle management, issue reporting, garage matching, job tracking, and test-mode online payments into a single system.
 
-RoadAssist is a mobile-based roadside assistance system being developed as a final-year Computer Science project.
+The application includes dedicated experiences for **Drivers** and **Garage Providers**, supported by a **Django administration interface**.
 
-The system aims to help urban drivers report vehicle issues, receive rule-based diagnostic troubleshooting guidance, and connect with suitable garages or mechanics.
+## Application Features
 
-The planned provider-matching process will consider:
+### Driver
 
-- Reported vehicle issue type.
-- Vehicle information.
-- Provider capabilities.
-- Provider availability.
-- Driver and provider locations.
+- **Account management:** Registration, email verification, secure login and logout, password recovery, profile photos, and account editing with verified email changes.
+- **Vehicle management:** Add, view, and manage vehicles with details relevant to diagnostics and provider matching.
+- **Guided diagnostics:** Report a vehicle issue, answer structured questions, and receive preliminary troubleshooting and safety guidance based on predefined rules.
+- **Direct assistance:** Request professional help without completing the diagnostic questionnaire when immediate assistance is preferred.
+- **Breakdown location:** Select the vehicle's location using an interactive map and location-search tools.
+- **Roadside assistance requests:** Submit requests and view their status, assigned garage information, and relevant contact details.
+- **Completion and payment:** Confirm that the garage has finished the job and complete a card payment through Stripe Checkout in test mode.
 
-The project aims to reduce delays, improve the suitability of service-provider assignments, and make requesting roadside assistance easier for drivers.
+### Garage Provider
 
-**Development status:** The system is under active development. Authentication, secure mobile session management, and foundational role-based navigation have been implemented and validated. The complete roadside assistance workflows are not yet finished.
+- **Garage profile:** Set up and maintain business information, contact details, and a service location.
+- **Service capabilities:** Specify supported vehicle types, vehicle makes, fuel types, issue categories, fault areas, and assistance services.
+- **Availability management:** Control whether the garage is available for matching, subject to administrator approval.
+- **Incoming offers:** Review, accept, or reject compatible roadside assistance requests.
+- **Job management:** Track active jobs, update service progress, and review completed work. A garage can manage multiple concurrent jobs.
+- **Driver communication:** Access relevant request and driver contact information according to the request's state.
 
-## Project Structure
+### Administrator
 
-| Directory | Purpose |
+RoadAssist uses the secured Django Admin interface to manage application records and administrative workflows, including:
+
+- User accounts and garage provider registrations.
+- Provider approval and relevant business information.
+- Vehicles, diagnostic categories, fault areas, and troubleshooting rules.
+- Roadside assistance requests, status histories, and provider matching records.
+- Payment records and associated transaction states.
+
+## Rule-Based Diagnostics and Provider Matching
+
+RoadAssist uses predefined rules rather than AI-generated mechanical diagnoses. Diagnostic responses provide **preliminary guidance** and appropriate safety information; they do not replace professional vehicle inspection.
+
+When roadside assistance is requested, the backend evaluates potential garages using relevant criteria such as:
+
+- Vehicle type, make, and fuel compatibility.
+- Reported issue category, possible fault area, and assistance needs.
+- Garage service capabilities, administrator approval, and availability.
+- Distance between the selected breakdown location and the garage.
+
+The matching workflow records offers and provider responses. If available offers are unsuccessful, the driver can retry matching on the existing request, subject to the system's retry rules.
+
+## Roadside Assistance Workflow
+
+1. The driver selects a vehicle and reports a breakdown, either through guided diagnostics or direct assistance.
+2. The driver selects the breakdown location and submits an assistance request.
+3. The system identifies compatible, available, approved garages and issues matching offers.
+4. A garage accepts an offer and updates the job as assistance progresses.
+5. The garage marks the work as finished, and the driver confirms completion.
+6. The driver opens Stripe-hosted Checkout to perform a **test card payment**.
+7. The backend verifies payment events through Stripe webhooks and updates the request's payment status.
+
+### Core Workflow Rules
+
+- A Driver account may have **only one active roadside assistance request at a time**, regardless of the number of registered vehicles.
+- A garage may manage multiple jobs, but only approved and available garages are eligible for matching.
+- Diagnostic guidance does not automatically create an assistance request.
+- A completed but unpaid job prevents the driver from opening another assistance request until its payment requirement is resolved.
+- Returning from the payment page does not, by itself, mark a transaction as paid; payment confirmation is handled by the backend.
+- Request access and sensitive details are restricted by authentication, account role, ownership, and workflow state.
+
+## Technology Stack
+
+| Component | Technology |
 |---|---|
-| `backend/` | Django backend, REST APIs, authentication, and application data models |
-| `mobile/` | Flutter Android application |
-| `docs/` | Project documentation, implementation notes, and validation records |
-| `evidence_screenshots/` | Screenshots collected as implementation and testing evidence |
+| Mobile application | Flutter, Dart (Android) |
+| Backend | Python, Django, Django REST Framework |
+| Database | PostgreSQL |
+| Authentication | JWT / SimpleJWT, token blacklisting, secure mobile token storage |
+| Maps and location | `flutter_map`, OpenStreetMap-based map tiles, device location, and place search |
+| Online payments | Stripe Checkout and webhook verification (**test mode**) |
+| Administration | Django Admin |
+| API and automated testing | Postman, Django test framework, Flutter test framework |
+| Development and version control | VS Code, Android Studio, Git, GitHub |
 
-The final implementation is developed separately from the earlier interim demonstration.
+## System Architecture
 
-## Main Technologies
+RoadAssist follows a client-server architecture:
 
-| Technology | Purpose |
+- The **Flutter Android application** provides Driver and Garage interfaces and communicates with backend REST endpoints.
+- The **Django REST Framework backend** handles authentication, authorization, diagnostics, matching, request state transitions, and payment processing.
+- **PostgreSQL** stores the application's structured data.
+- **Django Admin** provides authenticated administrative management.
+- **External services** support maps/location functionality and Stripe's test-mode payment checkout.
+
+## Repository Structure
+
+| Directory | Contents |
 |---|---|
-| Flutter and Dart | Android mobile application |
-| Django and Python | Backend application |
-| Django REST Framework | REST API development |
-| JWT / SimpleJWT | Authentication and token management |
-| SQLite | Development database |
-| Google Maps Platform | Planned location and map integration |
-| Stripe test mode | Planned payment workflow |
-| Postman | API testing |
-| Git and GitHub | Version control and project backup |
+| `backend/` | Django project, REST APIs, data models, migrations, business logic, and backend tests |
+| `mobile/` | Flutter Android application, UI components, services, and automated tests |
+| `docs/` | Technical design and development milestone documentation |
+| `README.md` | Application overview |
 
-Some technologies listed above belong to later implementation phases and are not yet fully integrated.
+## Testing and Verification
 
-## Development Status
+The application has been checked through automated tests and Android device testing covering authentication, session management, vehicle and profile workflows, diagnostics, request handling, garage operations, navigation, and payment integration.
 
-RoadAssist is currently under active development.
+The final UI-polish regression run reported:
 
-### Completed Development Milestones
+- **1,637 Flutter tests passed.**
+- **`flutter analyze`: No issues found.**
+- Driver and Garage interfaces visually checked on Android devices.
 
-- Initial project structure and development environment setup.
-- Django REST Framework backend foundation.
-- Flutter Android application foundation.
-- Custom user authentication and role management.
-- Email verification and password-reset functionality.
-- User profile-image functionality.
-- Provider and service-request backend foundations.
-- Mobile authentication interfaces and backend communication.
-- Secure mobile session restoration and controlled token refresh.
-- Secure Logout with local credential cleanup and server-side refresh-token revocation.
-- Role-based mobile navigation for Driver, Provider, and Administrator accounts.
-- Automated Flutter authentication, session-management, and role-navigation testing.
+## Payment Environment
 
-### Phase 5B.6 — Secure Mobile Session Management
-
-This milestone established secure mobile session handling, including:
-
-- Session restoration and controlled token renewal.
-- Authentication-state management.
-- Secure Logout and local credential cleanup.
-- Django refresh-token revocation.
-- Offline Logout handling.
-- Session-recovery and account-isolation safeguards.
-
-**Validated results:**
-
-- Flutter static analysis: No issues found.
-- Complete Flutter test suite: 350 tests passed.
-- Driver and Provider online Logout: Verified with Django.
-- Refresh-token blacklisting: Verified for both roles.
-- Offline Logout and restart behavior: Verified on Android 15 (API 35).
-
-Detailed results and limitations are recorded in:
-
-`docs/phase5b6_validation_note.md`
-
-### Phase 5B.7 — Role-Based Navigation
-
-**Latest validated milestone — 4 November 2026**
-
-This milestone replaced the shared authenticated placeholder with role-specific mobile presentation screens.
-
-| Account role | Authenticated destination |
-|---|---|
-| `driver` | Driver Home |
-| `provider` | Provider Home |
-| `admin` | Administrator Information |
-| Unsupported role | Safe unsupported-account information |
-
-The implementation retains the existing shared authentication, secure session management, Logout, and recovery workflows.
-
-**Validated results:**
-
-- Flutter static analysis: No issues found.
-- Complete Flutter test suite: **378 tests passed**.
-- Dedicated role-navigation tests: 27 passed.
-- Secure Logout widget tests: 27 passed.
-- SessionGate tests: 6 passed.
-- Runtime session-controller tests: 31 passed.
-- Driver, Provider, and Administrator Login and role-specific presentation: Verified on Android.
-- Online Logout for all three account roles: Verified with Django.
-- Driver and Provider session restoration: Verified.
-- Offline Logout and restart protection: Verified.
-- Back-navigation protection after Logout: Verified.
-- Driver Home enlarged-text layout: Verified.
-
-Testing used an **Android 15 (API 35) emulator** with the local Django backend.
-
-Four Phase 5B.7 screenshot files were saved and verified:
-
-- `phase5b7_driver_home.png`
-- `phase5b7_provider_home.png`
-- `phase5b7_admin_information.png`
-- `phase5b7_large_text_layout.png`
-
-The first three are in `evidence_screenshots/05_frontend_screens/`, and the fourth is in `evidence_screenshots/10_validation_testing/`.
-
-Detailed implementation results, manual testing, screenshot evidence, and outstanding limitations are recorded in:
-
-`docs/phase5b7_validation_note.md`
-
-**GitHub status:** Phase 5B.7 implementation, testing, and documentation have been completed. Refer to the repository's Git history for the latest committed milestone.
-
-## Upcoming Development
-
-The next implementation stages will extend the validated authentication and role-based presentation foundation.
-
-Remaining work includes:
-
-- Full Driver and Provider dashboards.
-- Driver and Provider profile functionality.
-- Vehicle management.
-- Roadside issue reporting.
-- Rule-based troubleshooting and diagnostic guidance.
-- Provider matching and service-request workflows.
-- Google Maps and location integration.
-- Stripe test-payment workflow.
-- Phase 7B — Administrator Dashboard / Django Admin Finalization.
-- Final integration testing, usability testing, and user acceptance testing.
-- Final project documentation and evaluation.
-
-The implementation roadmap may be refined as development and testing progress.
-
-## Security and Known Limitations
-
-RoadAssist remains a development-stage application.
-
-Important limitations include:
-
-- Offline Logout can clear local credentials without confirming server-side token revocation.
-- Blacklisting a refresh token does not necessarily invalidate an already-issued access token immediately.
-- An external session-lifecycle ownership edge case remains under review.
-- Dedicated automated Django Logout and blacklist regression tests are still required.
-- Android secure-storage backup and restore policies require further review.
-- Mobile role-specific presentation does not replace backend authorization checks.
-- The Driver and Provider screens are foundations, not completed dashboards.
-- A complete accessibility audit and final user acceptance testing have not yet been performed.
-
-**Passing development tests does not mean the entire RoadAssist system is finished or production-ready.**
-
-## Mobile Application Documentation
-
-For Flutter development setup, Android emulator configuration, mobile functionality, testing commands, and detailed validation results, see:
-
-`mobile/README.md`
-
-## Important Project Note
-
-This repository contains the final RoadAssist implementation.
-
-The earlier interim prototype was developed separately and is retained only as evidence of previous project progress. The interim prototype is not reused or modified as part of this final implementation.
+**RoadAssist integrates Stripe in test mode only.** The Checkout and webhook workflow demonstrates online card-payment processing without collecting live card payments. RoadAssist is an implemented academic prototype and is not presented as a deployed commercial roadside assistance service.
