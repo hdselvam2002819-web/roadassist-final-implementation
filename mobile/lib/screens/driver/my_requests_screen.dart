@@ -94,8 +94,9 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
 
   List<DriverRequestInfo> _visibleRequests() {
     final shown = _requests
-        .where((request) =>
-            driverRequestTabForStatus(request.status) == _requestTab)
+        .where(
+          (request) => driverRequestTabForStatus(request.status) == _requestTab,
+        )
         .toList();
     if (_requestTab != 2) return shown;
 
@@ -1515,7 +1516,7 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
               Expanded(
                 child: Text(
                   'Updates automatically while you’re here',
-                  style: Theme.of(context).textTheme.bodySmall,
+                  style: Theme.of(context).textTheme.bodyMedium,
                 ),
               ),
             ],
