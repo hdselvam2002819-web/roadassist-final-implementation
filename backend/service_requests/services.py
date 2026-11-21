@@ -698,6 +698,41 @@ def reject_provider_match(match_id, provider_user):
 
 
 @transaction.atomic
+def save_assigned_mechanic(
+    service_request_id, provider_user, *, name, phone, live_location_url
+):
+    """One request-specific mechanic assignment; never alters status/payment."""
+    try:
+        request = ServiceRequest.objects.select_for_update().get(
+            pk=service_request_id,
+            accepted_provider__user=provider_user,
+        )
+    except ServiceRequest.DoesNotExist:
+        raise ServiceWorkflowNotFound("The assigned service request was not found.") from None
+
+    if request.status not in (
+        ServiceRequest.Status.ACCEPTED,
+        ServiceRequest.Status.ON_THE_WAY,
+        ServiceRequest.Status.ARRIVED,
+        ServiceRequest.Status.IN_PROGRESS,
+    ):
+        raise ServiceWorkflowConflict(
+            "Mechanic details can be edited only while the job is active."
+        )
+
+    changed_at = timezone.now()
+    ServiceRequest.objects.filter(pk=request.pk).update(
+        assigned_mechanic_name=name,
+        assigned_mechanic_phone=phone,
+        assigned_mechanic_location_url=live_location_url,
+        assigned_mechanic_updated_at=changed_at,
+        assigned_mechanic_consent_confirmed_at=changed_at,
+        updated_at=changed_at,
+    )
+    return request
+
+
+@transaction.atomic
 def transition_provider_status(
     service_request_id,
     provider_user,
@@ -725,6 +760,25 @@ def transition_provider_status(
                 "status": (
                     f"Cannot change status from " f"{previous_status} to {new_status}."
                 ),
+            }
+        )
+
+    # Do not dispatch a garage job without a recorded, consented mechanic.
+    # Protect this at the service layer as well as in the Flutter UI, so an
+    # API client cannot bypass the check. External location-link outages after
+    # dispatch do not block any later status or payment transitions.
+    if new_status == ServiceRequest.Status.ON_THE_WAY and (
+        not service_request.assigned_mechanic_name.strip()
+        or not service_request.assigned_mechanic_phone.strip()
+        or not service_request.assigned_mechanic_location_url.strip()
+        or service_request.assigned_mechanic_consent_confirmed_at is None
+    ):
+        raise ServiceWorkflowConflict(
+            {
+                "assigned_mechanic": (
+                    "Save the mechanic's name, phone number and consented "
+                    "Google Maps live-location link before marking On the way."
+                )
             }
         )
 

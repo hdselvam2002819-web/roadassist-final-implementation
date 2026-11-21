@@ -115,6 +115,18 @@ class ServiceRequest(models.Model):
     driver_notes = models.TextField(blank=True)
     provider_notes = models.TextField(blank=True)
 
+    # Request-specific contact, supplied by the assigned garage. These remain
+    # blank for older/historical requests and must not appear in incoming offers.
+    assigned_mechanic_name = models.CharField(max_length=120, blank=True, default="")
+    assigned_mechanic_phone = models.CharField(max_length=25, blank=True, default="")
+    assigned_mechanic_location_url = models.URLField(
+        max_length=2048, blank=True, default=""
+    )
+    assigned_mechanic_updated_at = models.DateTimeField(blank=True, null=True)
+    assigned_mechanic_consent_confirmed_at = models.DateTimeField(
+        blank=True, null=True
+    )
+
     final_service_charge = models.DecimalField(
         max_digits=10,
         decimal_places=2,

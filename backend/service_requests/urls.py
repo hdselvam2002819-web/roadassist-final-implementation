@@ -10,6 +10,7 @@ from .views import (
     ProviderAssignedRequestDetailView,
     ProviderAssignedRequestListView,
     ProviderAssignedStatusView,
+    ProviderAssignedMechanicView,
     ProviderChargeCorrectionView,
     ProviderIncomingMatchListView,
     ProviderRejectMatchView,
@@ -53,6 +54,11 @@ urlpatterns = [
         "provider/assigned/<int:pk>/",
         ProviderAssignedRequestDetailView.as_view(),
         name="provider-assigned-detail",
+    ),
+    path(
+        "provider/assigned/<int:pk>/mechanic/",
+        ProviderAssignedMechanicView.as_view(),
+        name="provider-assigned-mechanic",
     ),
     path(
         "provider/assigned/<int:pk>/status/",

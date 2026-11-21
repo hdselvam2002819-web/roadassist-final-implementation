@@ -460,6 +460,24 @@ class AssistanceWorkflowTests(APITestCase):
         status_url = reverse(
             "service_requests:provider-assigned-status", kwargs={"pk": request.pk}
         )
+        # Preserve this legacy-job progression test by meeting the new dispatch
+        # precondition using the real API, even after the garage goes unavailable.
+        assignment_response = self.client.patch(
+            reverse(
+                "service_requests:provider-assigned-mechanic",
+                kwargs={"pk": request.pk},
+            ),
+            {
+                "name": "Fictional Legacy-Job Mechanic",
+                "phone": "0771234567",
+                "live_location_url": "https://maps.app.goo.gl/LegacyJob456",
+                "consent_confirmed": True,
+            },
+            format="json",
+        )
+        self.assertEqual(
+            assignment_response.status_code, 200, assignment_response.data
+        )
         for request_status in (
             "on_the_way",
             "arrived",
@@ -811,6 +829,25 @@ class ProviderWorkflowChargeTests(APITestCase):
             format="json",
         )
 
+    def _assign_mechanic(self, provider, request):
+        """Supply the new dispatch precondition in legacy workflow tests."""
+        self.client.force_authenticate(user=provider.user)
+        response = self.client.patch(
+            reverse(
+                "service_requests:provider-assigned-mechanic",
+                kwargs={"pk": request.pk},
+            ),
+            {
+                "name": "Fictional Assigned Mechanic",
+                "phone": "0771234567",
+                "live_location_url": "https://maps.app.goo.gl/TestShare45678",
+                "consent_confirmed": True,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        return response
+
     def _status(self, user, request, status, **extra):
         self.client.force_authenticate(user=user)
         return self.client.patch(
@@ -836,6 +873,7 @@ class ProviderWorkflowChargeTests(APITestCase):
     def _started(self):
         driver, provider, capability, request, match = self._offer()
         self.assertEqual(self._accept(provider, match).status_code, 200)
+        self._assign_mechanic(provider, request)
         for status in ("on_the_way", "arrived", "in_progress"):
             response = self._status(provider.user, request, status)
             self.assertEqual(response.status_code, 200, response.data)
@@ -864,6 +902,7 @@ class ProviderWorkflowChargeTests(APITestCase):
 
         self.assertEqual(self._accept(provider, match_a).status_code, 200)
         self.assertEqual(self._accept(provider, match_b).status_code, 200)
+        self._assign_mechanic(provider, request_a)
 
         response = self._status(
             provider.user,
@@ -1193,6 +1232,7 @@ class ProviderWorkflowChargeTests(APITestCase):
             self.assertEqual(response.status_code, 400)
 
         self.assertEqual(request.status_history.count(), before)
+        self._assign_mechanic(provider, request)
         self.assertEqual(
             self._status(provider.user, request, "on_the_way").status_code,
             200,
