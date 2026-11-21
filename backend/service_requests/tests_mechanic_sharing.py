@@ -197,7 +197,7 @@ class AssignedMechanicApiWorkflowTests(APITestCase):
         self.request.refresh_from_db()
         self.assertEqual(self.request.assigned_mechanic_name, "")
 
-    def test_driver_link_visible_only_during_on_the_way(self):
+    def test_driver_link_visible_only_while_on_the_way(self):
         self.assertEqual(self._save().status_code, 200)
         before_departure = self._driver_detail()
         self.assertEqual(before_departure.status_code, 200, before_departure.data)
@@ -256,6 +256,28 @@ class AssignedMechanicApiWorkflowTests(APITestCase):
         self.assertEqual(updated.status_code, 200, updated.data)
         current = next(row for row in updated.data if row["id"] == self.request.pk)
         self.assertEqual(current["assigned_mechanic"]["phone"], "0777654321")
+
+    def test_completed_request_keeps_contact_but_suppresses_tracking_url_for_both_roles(self):
+        from .serializers import ProviderAssignedServiceRequestSerializer
+
+        self.assertEqual(self._save().status_code, 200)
+        ServiceRequest.objects.filter(pk=self.request.pk).update(
+            status=ServiceRequest.Status.COMPLETED
+        )
+        self.request.refresh_from_db()
+        driver_response = self._driver_detail()
+        self.assertEqual(driver_response.status_code, 200, driver_response.data)
+        driver_contact = driver_response.data["assigned_mechanic"]
+        self.assertEqual(driver_contact["name"], "Fictional Assigned Mechanic")
+        self.assertEqual(driver_contact["phone"], "0771234567")
+        self.assertIsNone(driver_contact["live_location_url"])
+
+        provider_contact = ProviderAssignedServiceRequestSerializer(
+            self.request
+        ).data["assigned_mechanic"]
+        self.assertEqual(provider_contact["name"], "Fictional Assigned Mechanic")
+        self.assertEqual(provider_contact["phone"], "0771234567")
+        self.assertIsNone(provider_contact["live_location_url"])
 
     def test_terminal_job_does_not_allow_mechanic_edits(self):
         self.assertEqual(self._save().status_code, 200)

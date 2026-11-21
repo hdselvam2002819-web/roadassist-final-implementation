@@ -6,6 +6,7 @@ import '../../services/assistance_service.dart';
 import '../../services/assistance_submission_coordinator.dart';
 import 'assistance_details_screen.dart';
 import '../../widgets/breakdown_location_panel.dart';
+import '../../widgets/request_essentials_card.dart';
 
 /// Final, deliberate submission step after D4C.5 confirms a location and form.
 /// No HTTP request occurs until the driver taps Send assistance request.
@@ -531,29 +532,34 @@ class AssistanceSubmissionScreenState
           style: Theme.of(context).textTheme.headlineSmall,
         ),
         const SizedBox(height: 12),
-        _summaryField(
-          'Problem',
-          details.problemDescription.isEmpty
-              ? 'See saved diagnostic report'
-              : details.problemDescription,
-        ),
-        const SizedBox(height: 8),
-        _summaryField(
-          'Type',
-          details.assistanceType == 'assessment'
-              ? 'Roadside assistance / assessment'
-              : 'Recovery / towing',
+        RequestEssentialsCard(
+          items: [
+            RequestEssentialItem(
+              label: 'Problem',
+              value: details.problemDescription.isEmpty
+                  ? 'See saved diagnostic report'
+                  : details.problemDescription,
+              icon: Icons.report_problem_outlined,
+            ),
+            RequestEssentialItem(
+              label: 'Type',
+              value: details.assistanceType == 'assessment'
+                  ? 'Roadside assistance / assessment'
+                  : 'Recovery / towing',
+              icon: Icons.build_outlined,
+            ),
+            RequestEssentialItem(
+              label: 'Landmark',
+              value: details.breakdownAddress,
+              icon: Icons.place_outlined,
+              key: const Key('assistance_submission_landmark'),
+            ),
+          ],
         ),
         const SizedBox(height: 12),
         BreakdownLocationPanel(
           location: details.location.displayLabel,
           locationKey: const Key('assistance_submission_location'),
-        ),
-        const SizedBox(height: 10),
-        _summaryField(
-          'Landmark',
-          details.breakdownAddress,
-          key: const Key('assistance_submission_landmark'),
         ),
         if (details.driverNotes.isNotEmpty) ...[
           const SizedBox(height: 8),

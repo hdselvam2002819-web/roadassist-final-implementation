@@ -684,6 +684,10 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
                           _selectDestination(_DriverDestination.home),
                       onOpenMyRequests: () =>
                           _selectDestination(_DriverDestination.requests),
+                      onOpenMyRequestsTab: (tab) => _selectDestination(
+                        _DriverDestination.requests,
+                        requestsTab: tab,
+                      ),
                     ),
                   ),
                 ),
@@ -703,7 +707,7 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
                       icon: const Icon(Icons.report_problem_outlined),
                       label: const Text('Report a breakdown'),
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 32),
                     Card(
                       key: const Key('driver_home_quick_access_card'),
                       margin: EdgeInsets.zero,
@@ -907,7 +911,7 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
       return const SizedBox.shrink();
     }
 
-    return Scaffold(
+    final content = Scaffold(
       appBar: AppBar(
         title: const Text(
           'RoadAssist',
@@ -993,6 +997,23 @@ class _DriverNavigationShellState extends State<_DriverNavigationShell> {
         ],
       ),
     );
+
+    return PopScope<Object?>(
+      // Android Back from ordinary tabs returns Home. My Requests and
+      // diagnostics keep their own stepwise Back behaviour for expanded
+      // details and in-progress workflows.
+      canPop: _destination == _DriverDestination.home ||
+          _destination == _DriverDestination.requests ||
+          _destination == _DriverDestination.diagnostics,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop &&
+            (_destination == _DriverDestination.vehicles ||
+                _destination == _DriverDestination.profile)) {
+          _selectDestination(_DriverDestination.home);
+        }
+      },
+      child: content,
+    );
   }
 }
 
@@ -1070,7 +1091,7 @@ class _ProviderNavigationShellState extends State<_ProviderNavigationShell> {
       _ProviderDestination.profile => 0,
     };
 
-    return Scaffold(
+    final content = Scaffold(
       appBar: AppBar(
         title: const Text(
           'RoadAssist',
@@ -1212,6 +1233,18 @@ class _ProviderNavigationShellState extends State<_ProviderNavigationShell> {
           ),
         ],
       ),
+    );
+
+    return PopScope<Object?>(
+      // Android Back from Jobs, Garage or Profile returns to Home.
+      // From Home, let the platform close the app normally.
+      canPop: _destination == _ProviderDestination.home,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _destination != _ProviderDestination.home) {
+          _selectDestination(_ProviderDestination.home);
+        }
+      },
+      child: content,
     );
   }
 }

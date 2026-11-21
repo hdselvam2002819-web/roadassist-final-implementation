@@ -488,7 +488,15 @@ void main() {
     );
     expect(home.value, false);
     expect(
-      find.textContaining('Refresh to check the server state'),
+      find.byKey(const Key('provider_action_feedback')),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('The status will refresh automatically.'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Do not repeat the same action without checking.'),
       findsOneWidget,
     );
   });

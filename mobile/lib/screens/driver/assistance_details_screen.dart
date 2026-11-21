@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../services/driver_location_service.dart';
 import 'breakdown_location_picker.dart';
 import '../../widgets/breakdown_location_panel.dart';
+import '../../widgets/request_essentials_card.dart';
 
 /// Reviewed local form data. This is NOT a saved IssueReport or ServiceRequest.
 /// D4D will attach a trusted IssueReport ID and create the assistance request.
@@ -378,13 +379,26 @@ class AssistanceDetailsScreenState extends State<AssistanceDetailsScreen> {
         const SizedBox(height: 12),
         _locationSummary(allowEdit: true),
         const SizedBox(height: 12),
-        _reviewField('Assistance', 'Roadside assessment'),
-        if (description.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          _reviewField('Problem', description),
-        ],
-        const SizedBox(height: 8),
-        _reviewField('Landmark', address),
+        RequestEssentialsCard(
+          items: [
+            const RequestEssentialItem(
+              label: 'Assistance',
+              value: 'Roadside assessment',
+              icon: Icons.build_outlined,
+            ),
+            if (description.isNotEmpty)
+              RequestEssentialItem(
+                label: 'Problem',
+                value: description,
+                icon: Icons.report_problem_outlined,
+              ),
+            RequestEssentialItem(
+              label: 'Landmark',
+              value: address,
+              icon: Icons.place_outlined,
+            ),
+          ],
+        ),
         if (notes.isNotEmpty) ...[
           const SizedBox(height: 8),
           _reviewField('Notes', notes),

@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../models/vehicle_model.dart';
 import '../../services/api_exception.dart';
 import '../../services/assistance_service.dart';
+import '../../services/driver_requests_service.dart';
 import '../../services/driver_location_service.dart';
 import 'driver_assistance_flow.dart';
 import '../../services/diagnostic_service.dart';
@@ -20,6 +21,7 @@ class DiagnosticQuestionnaireScreen extends StatefulWidget {
     required this.visible,
     required this.onBackToHome,
     this.onOpenMyRequests,
+    this.onOpenMyRequestsTab,
     super.key,
   });
 
@@ -27,6 +29,7 @@ class DiagnosticQuestionnaireScreen extends StatefulWidget {
   final bool visible;
   final VoidCallback onBackToHome;
   final VoidCallback? onOpenMyRequests;
+  final ValueChanged<int>? onOpenMyRequestsTab;
 
   @override
   State<DiagnosticQuestionnaireScreen> createState() =>
@@ -421,6 +424,54 @@ class _DiagnosticQuestionnaireScreenState
     }
   }
 
+  Future<void> _openBlockedRequests() async {
+    if (!_canAct || _assistanceBlock == null) return;
+    final openTab = widget.onOpenMyRequestsTab;
+    if (openTab == null) {
+      widget.onOpenMyRequests?.call();
+      return;
+    }
+    if (_assistanceBlock == AssistanceEligibility.paymentRequired) {
+      openTab(2); // Completed unpaid jobs are shown under Done.
+      return;
+    }
+    if (_assistanceBlock != AssistanceEligibility.activeRequest) return;
+
+    final operation = Object();
+    setState(() {
+      _eligibilityOperation = operation;
+      _message = null;
+    });
+    try {
+      final requests = await context.read<DriverRequestsService>().listRequests();
+      if (!_current || !widget.visible ||
+          !identical(_eligibilityOperation, operation)) {
+        return;
+      }
+      final tab = blockingRequestTabFromStatuses(
+        requests.map((request) => request.status),
+      );
+      if (tab == null) {
+        setState(() => _message =
+            'Could not identify the current assistance request. '
+            'Open My Requests from the bottom navigation to check it.');
+        return;
+      }
+      openTab(tab);
+    } on Exception {
+      if (_current && widget.visible &&
+          identical(_eligibilityOperation, operation)) {
+        setState(() => _message =
+            'Could not check which request tab to open. '
+            'Check your connection and try again.');
+      }
+    } finally {
+      if (mounted && identical(_eligibilityOperation, operation)) {
+        setState(() => _eligibilityOperation = null);
+      }
+    }
+  }
+
   Widget _assistanceEligibilityNotice() {
     final message = switch (_assistanceBlock) {
       AssistanceEligibility.activeRequest =>
@@ -436,10 +487,21 @@ class _DiagnosticQuestionnaireScreenState
             'This check did not send an assistance request.',
     };
 
+    final blocked = _assistanceBlock == AssistanceEligibility.activeRequest ||
+        _assistanceBlock == AssistanceEligibility.paymentRequired;
+    final alertColor = Theme.of(context).colorScheme.error;
+
     return Padding(
       padding: const EdgeInsets.only(top: 16),
       child: Card(
         margin: EdgeInsets.zero,
+        color: blocked ? const Color(0xFFFFF1F1) : null,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: blocked
+              ? const BorderSide(color: Color(0xFFDC9A9A), width: 1.2)
+              : BorderSide.none,
+        ),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -448,7 +510,12 @@ class _DiagnosticQuestionnaireScreenState
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const ExcludeSemantics(child: Icon(Icons.info_outline)),
+                  ExcludeSemantics(
+                    child: Icon(
+                      blocked ? Icons.warning_amber_rounded : Icons.info_outline,
+                      color: blocked ? alertColor : null,
+                    ),
+                  ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Semantics(
@@ -456,7 +523,15 @@ class _DiagnosticQuestionnaireScreenState
                         'diagnostic_assistance_eligibility_notice',
                       ),
                       liveRegion: true,
-                      child: Text(message),
+                      child: Text(
+                        message,
+                        style: blocked
+                            ? TextStyle(
+                                color: alertColor,
+                                fontWeight: FontWeight.w600,
+                              )
+                            : null,
+                      ),
                     ),
                   ),
                 ],
@@ -472,16 +547,13 @@ class _DiagnosticQuestionnaireScreenState
                   icon: const Icon(Icons.refresh),
                   label: const Text('Retry eligibility check'),
                 )
-              else if (widget.onOpenMyRequests != null)
+              else if (widget.onOpenMyRequests != null ||
+                  widget.onOpenMyRequestsTab != null)
                 FilledButton.icon(
                   key: const Key('diagnostic_eligibility_my_requests'),
                   style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
                   onPressed: _canAct
-                      ? () {
-                          if (_canAct && _assistanceBlock != null) {
-                            widget.onOpenMyRequests?.call();
-                          }
-                        }
+                      ? () => unawaited(_openBlockedRequests())
                       : null,
                   icon: const Icon(Icons.receipt_long_outlined),
                   label: const Text('Open My Requests'),

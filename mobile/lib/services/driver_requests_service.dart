@@ -11,6 +11,21 @@ int driverRequestTabForStatus(String status) => switch (status) {
   _ => 1,
 };
 
+/// Select the tab containing the authenticated Driver's blocking request.
+/// Eligibility alone reports only active_request, without its status.
+int? blockingRequestTabFromStatuses(Iterable<String> statuses) {
+  final outstanding = statuses.where(
+    (status) => status != 'completed' && status != 'cancelled',
+  );
+  if (outstanding.any((status) => driverRequestTabForStatus(status) == 1)) {
+    return 1;
+  }
+  if (outstanding.any((status) => driverRequestTabForStatus(status) == 0)) {
+    return 0;
+  }
+  return null;
+}
+
 String driverRequestFriendlyStatus(String status, String serverLabel) =>
     switch (status) {
       'matched' => 'Pending response',
@@ -239,6 +254,7 @@ class DriverRequestInfo {
     required this.vehicleId,
     required this.reportId,
     required this.vehicleLabel,
+    this.vehicleType,
     required this.categoryName,
     required this.issueDescription,
     required this.status,
@@ -267,6 +283,7 @@ class DriverRequestInfo {
   final int vehicleId;
   final int reportId;
   final String vehicleLabel;
+  final String? vehicleType;
   final String categoryName;
   final String issueDescription;
   final String status;
@@ -659,6 +676,7 @@ class DriverRequestsService {
       vehicleId: vehicleId,
       reportId: reportId,
       vehicleLabel: vehicleLabel.isEmpty ? 'Vehicle #$vehicleId' : vehicleLabel,
+      vehicleType: _nonempty(vehicle?['vehicle_type']),
       categoryName: _nonempty(row?['issue_category_name']) ?? 'Vehicle issue',
       issueDescription: _nonempty(report?['description']) ?? '',
       status: status,

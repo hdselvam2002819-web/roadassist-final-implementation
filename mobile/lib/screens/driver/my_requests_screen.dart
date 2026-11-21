@@ -8,6 +8,9 @@ import '../../services/api_exception.dart';
 import '../../services/phone_dialer.dart';
 import '../../widgets/request_profile_photo.dart';
 import '../../widgets/breakdown_location_panel.dart';
+import '../../widgets/request_urgency_badge.dart';
+import '../../widgets/request_progress_status_colors.dart';
+import '../../widgets/request_vehicle_icon.dart';
 
 /// Driver-only, account-scoped request history. Not mounted for other roles.
 /// The parent captures the authenticated account scope in isSessionCurrent.
@@ -82,14 +85,19 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
 
   bool get _current => mounted && widget.isSessionCurrent();
 
-  // The Done tab prioritizes settled work and keeps payment-required work
-  // visible. No request is removed and Django remains the payment authority.
+  // The Done tab shows completed jobs with payment pending first, followed
+  // by verified paid jobs. No-charge, unavailable-payment and other terminal
+  // requests remain visible. Django remains the payment authority.
   // New and Active retain the existing newest-first API presentation.
   int _donePriority(DriverRequestInfo request) {
-    if (request.isPaid) return 0;
-    if (request.status == 'completed') return 1;
-    if (request.status == 'cancelled') return 2;
-    return 3; // Other terminal states, such as rejected.
+    if (request.status == 'completed') {
+      if (request.paymentStatus == 'pending') return 0;
+      if (request.isPaid) return 1;
+      if (request.isNoCharge) return 2;
+      return 3; // Payment unavailable or not yet confirmed.
+    }
+    if (request.status == 'cancelled') return 4;
+    return 5; // Other terminal states, such as rejected.
   }
 
   List<DriverRequestInfo> _visibleRequests() {
@@ -832,7 +840,9 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
   Widget _status(DriverRequestInfo request) {
     final label = _visibleRequestStatus(request);
     // Explicit status text always accompanies color: payment is server-owned.
-    final (background, foreground, border) = switch (label.toLowerCase()) {
+    final (background, foreground, border) =
+        requestProgressStatusColors(request.status) ??
+        (switch (label.toLowerCase()) {
       'paid' => (
         const Color(0xFFDFF4E6),
         const Color(0xFF155D35),
@@ -868,7 +878,7 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
         Theme.of(context).colorScheme.onSurface,
         Theme.of(context).colorScheme.outlineVariant,
       ),
-    };
+    });
 
     return Chip(
       key: Key('driver_request_status_${request.id}'),
@@ -943,14 +953,18 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
         'request status updates will continue.');
   }
 
-  Widget _assignedMechanicPanel(DriverRequestInfo request) {
+  Widget _assignedMechanicPanel(
+    DriverRequestInfo request, {
+    bool completedDetails = false,
+  }) {
     final mechanic = request.assignedMechanic;
+    final activeJob = const {'accepted', 'on_the_way', 'arrived', 'in_progress'}
+        .contains(request.status);
     if (mechanic == null ||
-        !const {'accepted', 'on_the_way', 'arrived', 'in_progress'}
-            .contains(request.status)) {
+        !(activeJob || (completedDetails && request.status == 'completed'))) {
       return const SizedBox.shrink();
     }
-    final canTrack = request.status == 'on_the_way' &&
+    final canTrack = !completedDetails && request.status == 'on_the_way' &&
         mechanic.liveLocationUrl != null &&
         mechanic.liveLocationUrl!.trim().isNotEmpty;
     return Padding(
@@ -962,12 +976,56 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
           Text('Assigned Mechanic',
               style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 6),
-          Text(mechanic.name,
-              key: Key('driver_assigned_mechanic_name_${request.id}')),
-          const SizedBox(height: 4),
-          Text(mechanic.phone,
-              key: Key('driver_assigned_mechanic_phone_${request.id}')),
-          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              CircleAvatar(
+                radius: 21,
+                backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+                child: Icon(
+                  Icons.engineering_outlined,
+                  color: Theme.of(context).colorScheme.onPrimaryContainer,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      mechanic.name,
+                      key: Key('driver_assigned_mechanic_name_${request.id}'),
+                      style: Theme.of(context).textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 2),
+                    Tooltip(
+                      message: 'Open Phone app for ${mechanic.phone}',
+                      child: TextButton.icon(
+                        key: Key('driver_call_mechanic_${request.id}'),
+                        onPressed: _cardInteractionBusy ||
+                                normalizeDialablePhoneNumber(mechanic.phone) == null
+                            ? null
+                            : () => unawaited(_openMechanicDialer(request)),
+                        style: TextButton.styleFrom(
+                          alignment: Alignment.centerLeft,
+                          minimumSize: const Size(0, 48),
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                        ),
+                        icon: const Icon(Icons.call_outlined, size: 19),
+                        label: Text(
+                          mechanic.phone,
+                          key: Key('driver_assigned_mechanic_phone_${request.id}'),
+                          softWrap: true,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
           if (canTrack) ...[
             FilledButton.icon(
               key: Key('driver_track_mechanic_${request.id}'),
@@ -978,20 +1036,12 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
             ),
             const SizedBox(height: 8),
           ],
-          OutlinedButton.icon(
-            key: Key('driver_call_mechanic_${request.id}'),
-            onPressed: _cardInteractionBusy ||
-                    normalizeDialablePhoneNumber(mechanic.phone) == null
-                ? null : () => unawaited(_openMechanicDialer(request)),
-            icon: const Icon(Icons.call_outlined),
-            label: const Text('Call Mechanic'),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'If live location is unavailable, contact the mechanic directly. '
-            "You can still follow the request's status updates here.",
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
+          if (!completedDetails)
+            Text(
+              'Location not updating? Call the mechanic. '
+              'Request status updates will continue here.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
         ],
       ),
     );
@@ -1206,21 +1256,34 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
 
     return Card(
       key: Key('driver_request_card_${request.id}'),
-      margin: const EdgeInsets.only(bottom: 12),
+      margin: const EdgeInsets.only(bottom: 18),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Give long status text a full line on narrow phone screens.
-            Text(
-              request.assistanceType == null
-                  ? 'Assistance type not recorded'
-                  : request.assistanceLabel,
-              key: Key('driver_request_heading_${request.id}'),
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
+            // Keep the heading readable while anchoring the registered
+            // vehicle-type icon to the upper-right on every request card.
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    request.assistanceType == null
+                        ? 'Assistance type not recorded'
+                        : request.assistanceLabel,
+                    key: Key('driver_request_heading_${request.id}'),
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                RequestVehicleIcon(
+                  key: Key('driver_request_vehicle_icon_${request.id}'),
+                  vehicleType: request.vehicleType,
+                ),
+              ],
             ),
             const SizedBox(height: 5),
             Align(
@@ -1232,7 +1295,7 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Icon(
-                  Icons.directions_car_outlined,
+                  requestVehicleIconData(request.vehicleType),
                   size: 18,
                   color: secondaryColor,
                 ),
@@ -1270,6 +1333,7 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
               ],
             ),
             const SizedBox(height: 12),
+            RequestUrgencyBadge(value: request.urgency),
             BreakdownLocationPanel(
               location: request.breakdownLocationLabel,
               locationKey: Key('driver_request_location_${request.id}'),
@@ -1370,7 +1434,6 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
           const SizedBox(height: 12),
           _line('Issue', '${detail.categoryName}\n${detail.issueDescription}'),
           _line('Assistance', detail.assistanceLabel),
-          _line('Urgency', detail.urgency),
           const SizedBox(height: 4),
           BreakdownLocationPanel(
             location: detail.breakdownLocationLabel,
@@ -1396,6 +1459,10 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
             if (detail.provider!.address.isNotEmpty)
               _line('Business address', detail.provider!.address),
           ],
+          // Historical job contact is read-only and lives inside View details.
+          // Never offer a tracking link or travelling-location guidance here.
+          if (detail.status == 'completed' && detail.assignedMechanic != null)
+            _assignedMechanicPanel(detail, completedDetails: true),
           if (detail.status == 'awaiting_driver_confirmation' ||
               detail.status == 'completed') ...[
             const SizedBox(height: 12),
@@ -1499,39 +1566,66 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
               _selectedId == detail.id &&
               _confirmation == null &&
               detail.canConfirmCompletion &&
-              !_attemptedActions.contains('${detail.id}:complete'))
+              !_attemptedActions.contains('${detail.id}:complete')) ...[
+            const SizedBox(height: 18),
             FilledButton.icon(
               key: const Key('driver_request_complete_button'),
               onPressed: () => _ask(detail, 'complete'),
               icon: const Icon(Icons.check_circle_outline),
               label: const Text('Confirm provider finished the work'),
             ),
+          ],
           if (_confirmation == 'complete') ...[
             const SizedBox(height: 8),
-            Text(
-              detail.hasRecordedCharge
-                  ? 'Confirm that the garage completed the work and that '
-                        'you reviewed ${detail.formattedServiceCharge}. '
-                        'This does not make a payment.'
-                  : 'Has the provider finished the work? Confirm only after the work is complete.',
-              key: const Key('driver_request_action_confirmation'),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.info_outline,
+                  key: const Key('driver_request_confirmation_info_icon'),
+                  color: Theme.of(context).colorScheme.primary,
+                  size: 20,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    detail.hasRecordedCharge
+                        ? 'Confirm that the garage completed the work and that '
+                              'you reviewed ${detail.formattedServiceCharge}. '
+                              'This does not make a payment.'
+                        : 'Has the provider finished the work? Confirm only after the work is complete.',
+                    key: const Key('driver_request_action_confirmation'),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF173B45),
+                    ),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                OutlinedButton(
-                  key: const Key('driver_request_keep_button'),
-                  onPressed: () => setState(() => _confirmation = null),
-                  child: const Text('Go back'),
-                ),
                 FilledButton(
                   key: const Key('driver_request_confirm_action'),
                   onPressed: _performingAction
                       ? null
                       : () => _perform(detail, 'complete'),
                   child: const Text('Yes, confirm completion'),
+                ),
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    key: const Key('driver_request_keep_button'),
+                    onPressed: () => setState(() => _confirmation = null),
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                    ),
+                    icon: const Icon(Icons.arrow_back_outlined, size: 20),
+                    label: const Text('Go back'),
+                  ),
                 ),
               ],
             ),

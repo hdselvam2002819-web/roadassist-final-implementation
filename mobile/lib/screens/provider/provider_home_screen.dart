@@ -9,6 +9,10 @@ import 'provider_capability_editor.dart';
 import '../../widgets/request_guidance.dart';
 import '../../widgets/request_profile_photo.dart';
 import '../../widgets/breakdown_location_panel.dart';
+import '../../widgets/request_essentials_card.dart';
+import '../../widgets/request_urgency_badge.dart';
+import '../../widgets/request_progress_status_colors.dart';
+import '../../widgets/request_vehicle_icon.dart';
 import '../../services/breakdown_maps_launcher.dart';
 import '../../services/phone_dialer.dart';
 
@@ -115,7 +119,14 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     WidgetsBinding.instance.addObserver(this);
     if (widget.service != null) {
       _liveRefreshTimer = Timer.periodic(_refreshEvery, (_) {
-        unawaited(_refreshLiveJobs());
+        if (!_appInForeground || widget.selectedTab == 2 || _busy) return;
+        // Retry an unsuccessful initial load automatically, too. No status
+        // mutation is triggered by either polling path.
+        if (!_loaded || _loadError != null) {
+          unawaited(_refresh());
+        } else {
+          unawaited(_refreshLiveJobs());
+        }
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (_current) unawaited(_refresh());
@@ -170,8 +181,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         _loadError = null;
       });
     } catch (_) {
-      // Preserve existing jobs when connection briefly drops. Manual Refresh
-      // remains available for an explicit connection error.
+      // Keep existing jobs through transient read failures. The next
+      // foreground polling cycle retries automatically.
     } finally {
       _liveRefreshInFlight = false;
     }
@@ -216,8 +227,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       if (!_current) return;
       setState(() {
         _loadError =
-            'Could not verify the current garage data. Check your connection '
-            'and tap Refresh. No changes were made by this read.';
+            'Could not load garage data. Check your connection; '
+            'RoadAssist will try again automatically.';
       });
     } finally {
       if (_current) setState(() => _loading = false);
@@ -338,7 +349,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       if (!_current) return;
       setState(() {
         _message =
-            '${error.userMessage} Refresh to check the server state. '
+            '${error.userMessage} The status will refresh automatically. '
             'Do not repeat the same action without checking.';
       });
     } on FormatException catch (error) {
@@ -349,8 +360,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       if (!_current) return;
       setState(() {
         _message =
-            'The result could not be confirmed. Refresh to check the '
-            'server state before doing anything else. Do not repeat this action.';
+            'The result could not be confirmed. The status will refresh '
+            'automatically. Do not repeat this action before checking it.';
       });
     } finally {
       if (_current) {
@@ -815,11 +826,15 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       yesLabel: accept ? 'Accept job' : 'Decline offer',
     );
     if (!accepted) return;
+    // Navigate only after the accept POST has returned a confirmed success.
+    // Declines, explicit rejections and uncertain network outcomes stay put.
+    var acceptanceConfirmed = false;
     await _mutate(
       'offer:${offer.matchId}:${accept ? 'accept' : 'reject'}',
       () async {
         if (accept) {
           await _service.acceptOffer(offer.matchId);
+          acceptanceConfirmed = true;
         } else {
           await _service.rejectOffer(offer.matchId);
         }
@@ -835,9 +850,12 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         });
       },
       completedMessage: accept
-          ? 'Offer accepted. View its details in Assigned Jobs.'
+          ? 'Offer accepted. Job moved to Active.'
           : 'Offer declined.',
     );
+    if (accept && acceptanceConfirmed && _current && !_busy) {
+      _openActivityDestination(1, jobsSection: 1);
+    }
   }
 
   Future<Map<String, String>?> _chargeDialog(
@@ -1107,17 +1125,32 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     );
   }
 
-  Widget _section(String title, List<Widget> content) => Card(
-    margin: const EdgeInsets.only(bottom: 14),
+  Widget _section(
+    String title,
+    List<Widget> content, {
+    Widget? trailing,
+  }) => Card(
+    margin: const EdgeInsets.only(bottom: 18),
     child: Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            title,
-            style: Theme.of(context).textTheme.titleMedium
-                ?.copyWith(fontWeight: FontWeight.w700),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+              if (trailing != null) ...[
+                const SizedBox(width: 12),
+                trailing,
+              ],
+            ],
           ),
           const SizedBox(height: 12),
           ...content,
@@ -1379,6 +1412,21 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     });
   }
 
+  // The provider sees the same mechanic contact presentation as the Driver.
+  // The Phone app opens with a prefilled number; no call starts automatically.
+  Future<void> _openMechanicDialer(ProviderJob job) async {
+    if (!_current || _busy || !job.isAssigned) return;
+    final phone = job.assignedMechanic?.phone.trim();
+    if (phone == null || normalizeDialablePhoneNumber(phone) == null) return;
+
+    final opened = await openPhoneDialer(phone);
+    if (!_current || opened) return;
+    setState(() {
+      _message = 'Could not open the Phone app for this number. '
+          'Check that a dialer is installed on your device.';
+    });
+  }
+
   Widget _driverIdentity(ProviderJob job) {
     final phone = job.driverPhone?.trim() ?? '';
     final canDial = normalizeDialablePhoneNumber(phone) != null;
@@ -1440,96 +1488,72 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       if (showVehicle) _field('Vehicle', job.vehicle),
-      _field('Issue', job.category),
-      if (job.issueDescription.trim().isNotEmpty)
-        _field('Reported problem', job.issueDescription),
+      RequestEssentialsCard(
+        items: [
+          RequestEssentialItem(
+            label: 'Issue',
+            value: job.category,
+            icon: Icons.info_outline,
+          ),
+          RequestEssentialItem(
+            label: 'Problem',
+            value: job.issueDescription.trim().isEmpty
+                ? 'Not specified'
+                : job.issueDescription,
+            icon: Icons.report_problem_outlined,
+          ),
+          RequestEssentialItem(
+            label: 'Assistance',
+            value: switch (job.assistanceType) {
+              'assessment' => 'Roadside assistance',
+              'recovery' => 'Recovery / towing',
+              _ => 'Not recorded',
+            },
+            icon: Icons.build_outlined,
+          ),
+          if (assigned)
+            RequestEssentialItem(
+              label: 'Landmark',
+              value: job.breakdownAddress,
+              icon: Icons.place_outlined,
+            ),
+        ],
+      ),
+      const SizedBox(height: 12),
       if (distanceKm != null) _field('Distance at matching', '$distanceKm km'),
-      if (!assigned) _urgencyField(job.urgency),
-      if (assigned && job.safetyWarning.trim().isNotEmpty)
-        RequestGuidance(
-          title: 'Safety guidance',
-          fullText: job.safetyWarning,
-          safety: true,
-          important:
-              job.urgency.toLowerCase() == 'high' ||
-              job.urgency.toLowerCase() == 'emergency',
-          expansionKey: Key('provider_full_warning_${job.id}'),
-        ),
-      if (assigned) ...[const SizedBox(height: 10), _driverIdentity(job)],
+      _urgencyField(job.urgency),
+      if (assigned) ...[
+        BreakdownLocationPanel(location: job.place),
+        const SizedBox(height: 12),
+        if (job.safetyWarning.trim().isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.warning_amber_rounded,
+                    color: Theme.of(context).colorScheme.error, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Review safety guidance in Show details before starting work.',
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 10),
+        _driverIdentity(job),
+      ],
     ],
   );
 
-  // Urgency is not a payment or job status. Keep text and color together,
-  // including for users who cannot distinguish colors.
-  Widget _urgencyField(String? value) {
-    final urgency = (value ?? '').trim();
-    final normalized = urgency.toLowerCase();
-    final (Color background, Color border, Color foreground, IconData icon) =
-        switch (normalized) {
-          'emergency' || 'high' => (
-            const Color(0xFFFCE4E7),
-            const Color(0xFFE3A1AC),
-            const Color(0xFF92243C),
-            Icons.warning_amber_rounded,
-          ),
-          'medium' => (
-            const Color(0xFFFFEFD0),
-            const Color(0xFFE2BD73),
-            const Color(0xFF775014),
-            Icons.schedule_outlined,
-          ),
-          'low' => (
-            const Color(0xFFE1F5E9),
-            const Color(0xFF97CBAA),
-            const Color(0xFF24643F),
-            Icons.info_outline,
-          ),
-          _ => (
-            const Color(0xFFE4F1FC),
-            const Color(0xFF9BC3DB),
-            const Color(0xFF255D80),
-            Icons.info_outline,
-          ),
-        };
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text('Urgency', style: TextStyle(fontWeight: FontWeight.w600)),
-          const SizedBox(height: 5),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: background,
-                border: Border.all(color: border),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-                child: Wrap(
-                  spacing: 7,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Icon(icon, color: foreground, size: 18),
-                    Text(
-                      urgency.isEmpty ? 'Not recorded' : urgency,
-                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        color: foreground,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  // Same urgency chip on both Driver and Provider screens.
+  Widget _urgencyField(String? value) => RequestUrgencyBadge(value: value);
 
   Widget _jobInfo(
     ProviderJob job, {
@@ -1549,20 +1573,18 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         fullText: job.recommendedAction,
         expansionKey: Key('provider_full_action_${job.id}'),
       ),
-      // The assigned-job summary already presents every safety warning
-      // before any progression button; do not duplicate it in details.
-      _urgencyField(job.urgency),
-      _field('Assistance', switch (job.assistanceType) {
-        'assessment' => 'Roadside assistance',
-        'recovery' => 'Recovery / towing',
-        _ => 'Not recorded',
-      }),
-      if (assigned) ...[
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: BreakdownLocationPanel(location: job.place),
+      // Full safety guidance is available under Show details. The main
+      // assigned-job card retains a visible warning before progression.
+      if (assigned && job.safetyWarning.trim().isNotEmpty)
+        RequestGuidance(
+          title: 'Safety guidance',
+          fullText: job.safetyWarning,
+          safety: true,
+          important: job.urgency.toLowerCase() == 'high' ||
+              job.urgency.toLowerCase() == 'emergency',
+          expansionKey: Key('provider_full_warning_${job.id}'),
         ),
-        _field('Landmark', job.breakdownAddress),
+      if (assigned) ...[
         if (job.driverNotes.trim().isNotEmpty)
           _field('Driver notes', job.driverNotes),
       ] else
@@ -1681,11 +1703,6 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
             ),
             if (_expandedOfferIds.contains(offer.matchId)) ...[
               const SizedBox(height: 12),
-              _field('Assistance', switch (offer.job.assistanceType) {
-                'assessment' => 'Roadside assistance',
-                'recovery' => 'Recovery / towing',
-                _ => 'Not recorded',
-              }),
               const Text(
                 'Exact breakdown location and Driver contact details '
                 'are shared only after acceptance.',
@@ -1718,83 +1735,146 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               icon: const Icon(Icons.check),
               label: const Text('Accept job'),
             ),
-          ]),
+          ], trailing: RequestVehicleIcon(
+            key: Key('provider_offer_vehicle_icon_${offer.matchId}'),
+            vehicleType: offer.job.vehicleType,
+          )),
       ],
     );
   }
 
-  // Visual-only status badges. Server job/payment states remain authoritative.
+  // Match the Driver's status-chip shape, type size and color mapping.
+  // Labels still come from the authoritative server/payment state.
   Widget _jobStatusBadge(ProviderJob job) {
     final label = job.status == 'completed'
         ? _completedPaymentLabel(job)
         : job.statusLabel;
-    final (Color background, Color border, Color textColor, IconData icon) =
-        job.status == 'completed'
-        ? switch (job.paymentStatus) {
-            'paid' => (
-              const Color(0xFFDFF5E5),
-              const Color(0xFF9ACCA9),
-              const Color(0xFF1B653B),
-              Icons.check_circle_outline,
-            ),
-            'pending' => (
-              const Color(0xFFFFEED0),
-              const Color(0xFFE1B666),
-              const Color(0xFF805112),
-              Icons.schedule_outlined,
-            ),
-            'no_charge' => (
-              const Color(0xFFE3F4EF),
-              const Color(0xFF93C3B5),
-              const Color(0xFF236859),
-              Icons.task_alt_outlined,
-            ),
-            _ => (
-              const Color(0xFFF3EBFF),
-              const Color(0xFFB9A7D4),
-              const Color(0xFF5B437C),
-              Icons.info_outline,
-            ),
-          }
-        : (job.status == 'awaiting_driver_confirmation'
-            ? (
-                const Color(0xFFFFEED0),
-                const Color(0xFFE1B666),
-                const Color(0xFF805112),
-                Icons.schedule_outlined,
-              )
-            : (
-                const Color(0xFFDDF0FF),
-                const Color(0xFF92BDE2),
-                const Color(0xFF225D90),
-                Icons.local_shipping_outlined,
-              ));
+    final theme = Theme.of(context);
+    final (background, foreground, border) =
+        requestProgressStatusColors(job.status) ??
+        (switch (label.toLowerCase()) {
+      'payment verified' || 'paid' => (
+        const Color(0xFFDFF4E6),
+        const Color(0xFF155D35),
+        const Color(0xFF9DCEAC),
+      ),
+      'cancelled' || 'canceled' => (
+        const Color(0xFFFCE6EA),
+        const Color(0xFF94263A),
+        const Color(0xFFE8ADB7),
+      ),
+      'payment pending' => (
+        const Color(0xFFFFF1D9),
+        const Color(0xFF78500B),
+        const Color(0xFFE9C785),
+      ),
+      'payment unavailable' => (
+        const Color(0xFFF2E8F7),
+        const Color(0xFF674078),
+        const Color(0xFFD0B4DC),
+      ),
+      'no payment required' => (
+        const Color(0xFFE5F3ED),
+        const Color(0xFF265E4E),
+        const Color(0xFFAACDBD),
+      ),
+      _ => (
+        theme.colorScheme.surfaceContainerHigh,
+        theme.colorScheme.onSurface,
+        theme.colorScheme.outlineVariant,
+      ),
+    });
     return Align(
       alignment: AlignmentDirectional.centerStart,
-      child: Container(
+      child: Chip(
         key: Key('provider_job_status_badge_${job.id}'),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: background,
-          border: Border.all(color: border),
-          borderRadius: BorderRadius.circular(12),
+        label: Text(label, softWrap: true),
+        backgroundColor: background,
+        labelStyle: TextStyle(
+          color: foreground,
+          fontWeight: FontWeight.w700,
         ),
-        child: Wrap(
-          spacing: 7,
-          runSpacing: 3,
-          crossAxisAlignment: WrapCrossAlignment.center,
+        side: BorderSide(color: border),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        visualDensity: VisualDensity.compact,
+      ),
+    );
+  }
+
+  // Historical mechanic contact stays accessible in Done > Show details.
+  // A completed job never exposes the tracking URL or an Edit action here.
+  Widget _completedMechanicContact(ProviderJob job) {
+    final mechanic = job.assignedMechanic;
+    if (job.status != 'completed' || mechanic == null) {
+      return const SizedBox.shrink();
+    }
+    final canDial = normalizeDialablePhoneNumber(mechanic.phone) != null;
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Divider(height: 24),
+        Text(
+          'Assigned Mechanic',
+          style: theme.textTheme.titleMedium,
+        ),
+        const SizedBox(height: 8),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(icon, color: textColor, size: 18),
-            Text(
-              label,
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: textColor,
-                fontWeight: FontWeight.w700,
+            CircleAvatar(
+              radius: 21,
+              backgroundColor: theme.colorScheme.primaryContainer,
+              child: Icon(
+                Icons.engineering_outlined,
+                color: theme.colorScheme.onPrimaryContainer,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    mechanic.name,
+                    key: Key('provider_completed_mechanic_name_${job.id}'),
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  if (canDial)
+                    Tooltip(
+                      message: 'Open Phone app for ${mechanic.phone}',
+                      child: TextButton.icon(
+                        key: Key('provider_completed_call_mechanic_${job.id}'),
+                        onPressed: _busy
+                            ? null
+                            : () => unawaited(_openMechanicDialer(job)),
+                        style: TextButton.styleFrom(
+                          alignment: Alignment.centerLeft,
+                          minimumSize: const Size(0, 48),
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                        ),
+                        icon: const Icon(Icons.call_outlined, size: 19),
+                        label: Text(
+                          mechanic.phone,
+                          key: Key('provider_completed_mechanic_phone_${job.id}'),
+                          softWrap: true,
+                        ),
+                      ),
+                    )
+                  else
+                    Text(
+                      mechanic.phone,
+                      key: Key('provider_completed_mechanic_phone_${job.id}'),
+                    ),
+                ],
               ),
             ),
           ],
         ),
-      ),
+      ],
     );
   }
 
@@ -1879,6 +1959,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                   showCoreDetails: false,
                   showDriverIdentity: false,
                 ),
+                if (completed && job.assignedMechanic != null)
+                  _completedMechanicContact(job),
                 if (completed && job.paymentStatus == 'paid') ...[
                   const Divider(),
                   _field('Charge revision', '${job.chargeRevision}'),
@@ -1900,14 +1982,72 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                 const SizedBox(height: 8),
                 if (job.assignedMechanic == null)
                   const Text(
-                    'No mechanic assigned yet. Add their details before marking the job On the way.',
+                    'Add mechanic details before marking On the way.',
                   )
                 else ...[
-                  _field('Mechanic', job.assignedMechanic!.name),
-                  _field('Phone', job.assignedMechanic!.phone),
-                  const Text('Live-location sharing link saved.'),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      CircleAvatar(
+                        radius: 21,
+                        backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+                        child: Icon(
+                          Icons.engineering_outlined,
+                          color: Theme.of(context).colorScheme.onPrimaryContainer,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              job.assignedMechanic!.name,
+                              key: Key('provider_assigned_mechanic_name_${job.id}'),
+                              style: Theme.of(context).textTheme.titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 2),
+                            if (normalizeDialablePhoneNumber(
+                                  job.assignedMechanic!.phone,
+                                ) != null)
+                              Tooltip(
+                                message: 'Open Phone app for ${job.assignedMechanic!.phone}',
+                                child: TextButton.icon(
+                                  key: Key('provider_call_mechanic_${job.id}'),
+                                  onPressed: _busy
+                                      ? null
+                                      : () => unawaited(_openMechanicDialer(job)),
+                                  style: TextButton.styleFrom(
+                                    alignment: Alignment.centerLeft,
+                                    minimumSize: const Size(0, 48),
+                                    padding: const EdgeInsets.symmetric(vertical: 6),
+                                  ),
+                                  icon: const Icon(Icons.call_outlined, size: 19),
+                                  label: Text(
+                                    job.assignedMechanic!.phone,
+                                    key: Key('provider_assigned_mechanic_phone_${job.id}'),
+                                    softWrap: true,
+                                  ),
+                                ),
+                              )
+                            else
+                              Text(
+                                job.assignedMechanic!.phone,
+                                key: Key('provider_assigned_mechanic_phone_${job.id}'),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Google Maps sharing link saved',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
                 ],
-                const SizedBox(height: 8),
+                const SizedBox(height: 12),
                 OutlinedButton.icon(
                   key: Key('provider_edit_mechanic_${job.id}'),
                   onPressed: _busy || _attempted.contains(
@@ -1920,17 +2060,28 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                       ? 'Add Mechanic Details'
                       : 'Edit Mechanic Details'),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 16),
               ],
-              if (!completed)
+              if (!completed) ...[
+                const SizedBox(height: 10),
                 OutlinedButton.icon(
                   key: Key('provider_job_open_map_${job.id}'),
                   onPressed: _busy
                       ? null
                       : () => unawaited(_openBreakdownMap(job)),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                  ),
                   icon: const Icon(Icons.map_outlined),
                   label: const Text('Open breakdown in Maps'),
                 ),
+              ],
+              if (!completed && job.nextStatus != null)
+                const SizedBox(height: 20),
               if (job.finalCharge != null &&
                   !(completed && job.paymentStatus == 'paid')) ...[
                 const Divider(),
@@ -1986,6 +2137,10 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                 ),
               ],
             ],
+            trailing: RequestVehicleIcon(
+              key: Key('provider_job_vehicle_icon_${job.id}'),
+              vehicleType: job.vehicleType,
+            ),
           ),
       ],
     );
@@ -2288,6 +2443,9 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     final activeCount = _jobs.where((j) => j.status != 'completed').length;
     final completedCount = _jobs.where((j) => j.status == 'completed').length;
     return DefaultTabController(
+      // Recreate the controller when switching Jobs sections programmatically
+      // so the highlighted tab stays in sync with the displayed cards.
+      key: ValueKey('provider_jobs_section_$_jobTab'),
       length: 3,
       initialIndex: _jobTab,
       child: Column(
@@ -2345,104 +2503,163 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Icon(icon, color: theme.colorScheme.primary, size: 30),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Semantics(
-                  header: true,
-                  child: Text(
-                    title,
-                    key: const Key('provider_home_heading'),
-                    style: theme.textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
+          if (isHome) ...[
+            // Match the Driver Home introduction without altering the
+            // authenticated Provider shell, Jobs or Garage tab content.
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(18),
                   ),
-                ),
-              ),
-            ],
-          ),
-          if (isHome && _business != null) ...[
-            const SizedBox(height: 10),
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: _business!.isVerified
-                      ? const Color(0xFFD7F6E5)
-                      : const Color(0xFFFFF0D3),
-                  border: Border.all(
-                    color: _business!.isVerified
-                        ? const Color(0xFF70BD92)
-                        : const Color(0xFFD3A359),
-                    width: 1.25,
-                  ),
-                  borderRadius: BorderRadius.circular(20),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x260B5D6B),
-                      blurRadius: 9,
-                      offset: Offset(0, 3),
-                    ),
-                  ],
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 7,
-                  ),
-                  child: Wrap(
-                    spacing: 7,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Icon(
-                        _business!.isVerified
-                            ? Icons.verified_outlined
-                            : Icons.schedule_outlined,
-                        size: 18,
-                        color: _business!.isVerified
-                            ? const Color(0xFF12633F)
-                            : const Color(0xFF87571D),
+                  child: Padding(
+                    padding: const EdgeInsets.all(15),
+                    child: ExcludeSemantics(
+                      child: Icon(
+                        Icons.home_repair_service_outlined,
+                        size: 36,
+                        color: theme.colorScheme.onPrimaryContainer,
                       ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Semantics(
+                        header: true,
+                        child: Text(
+                          'Garage Home',
+                          key: const Key('provider_home_heading'),
+                          style: theme.textTheme.headlineSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 5),
                       Text(
-                        _business!.isVerified
-                            ? 'Admin approved'
-                            : 'Pending admin approval',
-                        key: const Key('provider_admin_approval_status'),
-                        style: theme.textTheme.labelMedium?.copyWith(
+                        'Welcome, ${widget.username}',
+                        key: const Key('provider_home_welcome'),
+                        style: theme.textTheme.bodyLarge?.copyWith(
+                          color: theme.colorScheme.onSurface,
                           fontWeight: FontWeight.w700,
-                          color: _business!.isVerified
-                              ? const Color(0xFF12633F)
-                              : const Color(0xFF87571D),
                         ),
                       ),
                     ],
                   ),
                 ),
-              ),
+              ],
             ),
-          ],
-          if (isHome) ...[
-            const SizedBox(height: 8),
-            Text(
-              'Welcome, ${widget.username}',
-              key: const Key('provider_home_welcome'),
-              style: theme.textTheme.titleMedium,
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Icon(
+                  Icons.person_outline,
+                  size: 18,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 7),
+                Flexible(
+                  child: Text(
+                    'Provider Account',
+                    key: const Key('provider_home_account_type'),
+                    softWrap: true,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: theme.colorScheme.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (_business != null) ...[
+              const SizedBox(height: 14),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: _business!.isVerified
+                        ? const Color(0xFFD7F6E5)
+                        : const Color(0xFFFFF0D3),
+                    border: Border.all(
+                      color: _business!.isVerified
+                          ? const Color(0xFF70BD92)
+                          : const Color(0xFFD3A359),
+                      width: 1.25,
+                    ),
+                    borderRadius: BorderRadius.circular(20),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x260B5D6B),
+                        blurRadius: 9,
+                        offset: Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 7,
+                    ),
+                    child: Wrap(
+                      spacing: 7,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Icon(
+                          _business!.isVerified
+                              ? Icons.verified_outlined
+                              : Icons.schedule_outlined,
+                          size: 18,
+                          color: _business!.isVerified
+                              ? const Color(0xFF12633F)
+                              : const Color(0xFF87571D),
+                        ),
+                        Text(
+                          _business!.isVerified
+                              ? 'Admin approved'
+                              : 'Pending admin approval',
+                          key: const Key('provider_admin_approval_status'),
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: _business!.isVerified
+                                ? const Color(0xFF12633F)
+                                : const Color(0xFF87571D),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ] else ...[
+            // Preserve the existing headings for Jobs and Garage tabs.
+            Row(
+              children: [
+                Icon(icon, color: theme.colorScheme.primary, size: 30),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      title,
+                      key: const Key('provider_home_heading'),
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
           const SizedBox(height: 16),
-          // Automatic foreground reads keep Home/Jobs up to date. An
-          // explicit read remains available only for error/reconciliation.
-          // Recovery remains available regardless of how feedback is worded.
-          if (_loadError != null || _attempted.isNotEmpty || _message != null)
-            OutlinedButton.icon(
-              key: const Key('provider_refresh_button'),
-              onPressed: _busy ? null : () => unawaited(_refresh()),
-              icon: const Icon(Icons.refresh),
-              label: const Text('Refresh status'),
-            ),
+          // Home/Jobs refresh automatically every 15 seconds while foregrounded.
           if (_loading) const LinearProgressIndicator(),
           if (_mutating)
             const Padding(
@@ -2615,6 +2832,7 @@ class _AssignedMechanicDialogState extends State<_AssignedMechanicDialog> {
   late final TextEditingController _phone;
   late final TextEditingController _link;
   bool _consent = false;
+  bool _showConsentError = false;
 
   @override
   void initState() {
@@ -2645,10 +2863,9 @@ class _AssignedMechanicDialogState extends State<_AssignedMechanicDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Text('Enter the mechanic attending this request. '
-              'They must start Google Maps live-location sharing and send '
-              'the link to the garage.'),
-          const SizedBox(height: 12),
+          const Text('Add the mechanic’s contact and Google Maps '
+              'live-location link.'),
+          const SizedBox(height: 20),
           TextFormField(
             key: const Key('provider_mechanic_name'),
             controller: _name,
@@ -2656,6 +2873,7 @@ class _AssignedMechanicDialogState extends State<_AssignedMechanicDialog> {
             textCapitalization: TextCapitalization.words,
             decoration: const InputDecoration(
               labelText: 'Mechanic full name *',
+              counterText: '',
               border: OutlineInputBorder(),
             ),
             validator: (value) => (value?.trim().length ?? 0) < 2
@@ -2669,6 +2887,7 @@ class _AssignedMechanicDialogState extends State<_AssignedMechanicDialog> {
             keyboardType: TextInputType.phone,
             decoration: const InputDecoration(
               labelText: 'Mechanic phone number *',
+              counterText: '',
               border: OutlineInputBorder(),
             ),
             validator: (value) =>
@@ -2686,6 +2905,7 @@ class _AssignedMechanicDialogState extends State<_AssignedMechanicDialog> {
             keyboardType: TextInputType.url,
             decoration: const InputDecoration(
               labelText: 'Google Maps live-location link *',
+              counterText: '',
               border: OutlineInputBorder(),
             ),
             validator: (value) {
@@ -2699,16 +2919,24 @@ class _AssignedMechanicDialogState extends State<_AssignedMechanicDialog> {
               return null;
             },
           ),
+          const SizedBox(height: 12),
           CheckboxListTile(
             key: const Key('provider_mechanic_consent'),
             contentPadding: EdgeInsets.zero,
             controlAffinity: ListTileControlAffinity.leading,
-            title: const Text('The mechanic has agreed to share their '
-                'contact details and live location with this driver.'),
+            title: const Text('Mechanic agreed to share their contact '
+                'and live location with the driver.'),
             value: _consent,
-            onChanged: (value) => setState(() => _consent = value == true),
+            onChanged: (value) => setState(() {
+              _consent = value == true;
+              if (_consent) _showConsentError = false;
+            }),
           ),
-          if (!_consent) const Text('Consent confirmation is required.'),
+          if (_showConsentError && !_consent)
+            Text(
+              'Confirm the mechanic’s consent to continue.',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
         ],
       ),
     ),
@@ -2720,7 +2948,11 @@ class _AssignedMechanicDialogState extends State<_AssignedMechanicDialog> {
       FilledButton(
         key: const Key('provider_mechanic_save'),
         onPressed: () {
-          if (!_consent || !(_form.currentState?.validate() ?? false)) return;
+          final validFields = _form.currentState?.validate() ?? false;
+          if (!_consent) {
+            setState(() => _showConsentError = true);
+          }
+          if (!_consent || !validFields) return;
           Navigator.pop(context, <String, String>{
             'name': _name.text.trim(),
             'phone': _phone.text.trim(),
@@ -2784,7 +3016,7 @@ class _ProviderChargeDialogState extends State<_ProviderChargeDialog> {
               'All amounts are in LKR. Enter 0.00 for a genuinely '
               'free service. Never guess a missing amount.',
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 20),
             TextFormField(
               key: const Key('provider_final_charge_field'),
               controller: _charge,
@@ -2839,6 +3071,7 @@ class _ProviderChargeDialogState extends State<_ProviderChargeDialog> {
                     ? 'Describe the completed work.'
                     : null,
               ),
+              const SizedBox(height: 12),
               const Text(
                 'This records the work as finished, but the '
                 'Driver must still review and confirm the charge.',

@@ -14,6 +14,7 @@ DriverRequestInfo _request({
   String? paymentStatus,
   bool accepted = false,
   String vehicleLabel = 'Toyota Aqua · CAR-1717',
+  String? vehicleType = 'car',
   String? assistanceType = 'assessment',
   String? breakdownPlaceLabel,
   DateTime? requestedAt,
@@ -28,6 +29,7 @@ DriverRequestInfo _request({
   vehicleId: 17,
   reportId: 91,
   vehicleLabel: vehicleLabel,
+  vehicleType: vehicleType,
   categoryName: 'Starting and battery',
   issueDescription: 'Vehicle stopped safely.',
   status: status,
@@ -296,6 +298,9 @@ void main() {
           const Key('driver_request_reference_28'),
         );
         final vehicle = find.byKey(const Key('driver_request_vehicle_28'));
+        final vehicleIcon = find.byKey(
+          const Key('driver_request_vehicle_icon_28'),
+        );
         final date = find.byKey(const Key('driver_request_date_28'));
         final view = find.byKey(const Key('driver_request_open_28'));
         final cancel = find.byKey(const Key('driver_request_cancel_28'));
@@ -335,9 +340,10 @@ void main() {
           ),
           findsOneWidget,
         );
+        expect(vehicleIcon, findsOneWidget);
         expect(
           find.descendant(
-            of: card,
+            of: vehicleIcon,
             matching: find.byIcon(Icons.directions_car_outlined),
           ),
           findsOneWidget,
@@ -433,12 +439,14 @@ void main() {
     expect(h.service.completionCalls, 0);
   });
 
-  testWidgets('Done sorts paid before other completed and cancelled, newest first', (
+  testWidgets('Done sorts payment pending before paid and cancelled, newest first', (
     tester,
   ) async {
     final h = _Harness();
-    // The service returns a deliberately mixed list. This is display order
-    // only: no server mutation and New / Active remain untouched.
+    // The service returns a deliberately mixed list. Payment-pending
+    // completed work must be shown before verified paid work, regardless of
+    // age; within a payment group use newest-first order. This is display
+    // order only: no server mutation and New / Active remain untouched.
     h.service.rows = [
       _request(
         id: 41,
@@ -489,10 +497,10 @@ void main() {
     expect(
       [for (final card in cards) (card.key! as ValueKey<String>).value],
       [
-        'driver_request_card_43',
+        'driver_request_card_44', // Payment pending comes first.
+        'driver_request_card_43', // Newest paid request first.
         'driver_request_card_42',
-        'driver_request_card_44',
-        'driver_request_card_45',
+        'driver_request_card_45', // Cancelled requests remain afterward.
         'driver_request_card_41',
       ],
     );

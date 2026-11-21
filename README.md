@@ -2,116 +2,134 @@
 
 **A Rule-Based Roadside Assistance and Diagnostic Matching System for Urban Drivers**
 
-RoadAssist is an Android application that helps drivers respond to vehicle breakdowns through structured, rule-based diagnostic guidance and connections to suitable roadside assistance providers. It brings vehicle management, issue reporting, garage matching, job tracking, and test-mode online payments into a single system.
+RoadAssist is an Android application prototype for reporting vehicle breakdowns, receiving preliminary rule-based diagnostic and safety guidance, finding compatible garages, coordinating roadside assistance, and completing test-mode card payments. It provides separate interfaces for **Drivers** and **Garage Providers**, with administrative management through **Django Admin**.
 
-The application includes dedicated experiences for **Drivers** and **Garage Providers**, supported by a **Django administration interface**.
+The project is an academic prototype, not a deployed roadside assistance network or a production payment service.
 
 ## Application Features
 
 ### Driver
 
-- **Account management:** Registration, email verification, secure login and logout, password recovery, profile photos, and account editing with verified email changes.
-- **Vehicle management:** Add, view, and manage vehicles with details relevant to diagnostics and provider matching.
-- **Guided diagnostics:** Report a vehicle issue, answer structured questions, and receive preliminary troubleshooting and safety guidance based on predefined rules.
-- **Direct assistance:** Request professional help without completing the diagnostic questionnaire when immediate assistance is preferred.
-- **Breakdown location:** Select the vehicle's location using an interactive map and location-search tools.
-- **Roadside assistance requests:** Submit requests and view their status, assigned garage information, and relevant contact details.
-- **Completion and payment:** Confirm that the garage has finished the job and complete a card payment through Stripe Checkout in test mode.
+- **Account and profile:** Registration, email verification, login, secure logout, password recovery, profile photos, account editing, and verified changes to the login email.
+- **Vehicles:** Register and manage vehicles; archive a vehicle without deleting its historical service requests.
+- **Diagnostics:** Answer structured questions and receive preliminary troubleshooting and safety guidance using predefined rules. Drivers may also bypass the diagnostic questionnaire to request assistance directly.
+- **Breakdown reporting:** Select a vehicle, identify a breakdown location using a map and location search, and submit a roadside assistance request.
+- **Requests:** View New, Active, and Done requests, their status histories, garage contact information, and relevant service details.
+- **Assigned mechanic:** View the assigned mechanic's name and telephone number. While the mechanic is **On the way**, open a garage-provided Google Maps live-location sharing link, when available.
+- **Completion and payment:** Review the recorded work and service charge, confirm completion, and make an online **test card payment** using Stripe-hosted Checkout. Mechanic contact details remain available in the completed request details without the tracking link.
 
 ### Garage Provider
 
-- **Garage profile:** Set up and maintain business information, contact details, and a service location.
-- **Service capabilities:** Specify supported vehicle types, vehicle makes, fuel types, issue categories, fault areas, and assistance services.
-- **Availability management:** Control whether the garage is available for matching, subject to administrator approval.
-- **Incoming offers:** Review, accept, or reject compatible roadside assistance requests.
-- **Job management:** Track active jobs, update service progress, and review completed work. A garage can manage multiple concurrent jobs.
-- **Driver communication:** Access relevant request and driver contact information according to the request's state.
+- **Garage setup:** Maintain business details, contact information, service location, supported vehicles and makes, fuel types, issue categories, fault areas, and assistance types.
+- **Approval and availability:** Become eligible for matching only when the account and garage meet the applicable approval, capability, and availability requirements.
+- **Offers and jobs:** Review compatible offers, accept or reject them, manage multiple active jobs, update progress, and review completed jobs.
+- **Mechanic assignment:** After accepting a job, record the assigned mechanic's name, phone number, and external Google Maps live-location sharing link, with a confirmation of the mechanic's consent. Mechanic assignment is required before marking the job **On the way**.
+- **Job completion:** Record a final service charge and work summary for driver review. Assigned-mechanic contact information remains available in completed-job details; the tracking link is not exposed after completion.
 
 ### Administrator
 
-RoadAssist uses the secured Django Admin interface to manage application records and administrative workflows, including:
+The secured Django Admin interface supports management of accounts, provider approvals, vehicles, diagnostic rules and reports, garage capabilities, requests and status histories, matching records, and payments.
 
-- User accounts and garage provider registrations.
-- Provider approval and relevant business information.
-- Vehicles, diagnostic categories, fault areas, and troubleshooting rules.
-- Roadside assistance requests, status histories, and provider matching records.
-- Payment records and associated transaction states.
+## Rule-Based Diagnostics and Matching
 
-## Rule-Based Diagnostics and Provider Matching
+RoadAssist uses predefined rules rather than AI-generated mechanical diagnoses. Its guidance is preliminary and does not replace professional inspection.
 
-RoadAssist uses predefined rules rather than AI-generated mechanical diagnoses. Diagnostic responses provide **preliminary guidance** and appropriate safety information; they do not replace professional vehicle inspection.
-
-When roadside assistance is requested, the backend evaluates potential garages using relevant criteria such as:
-
-- Vehicle type, make, and fuel compatibility.
-- Reported issue category, possible fault area, and assistance needs.
-- Garage service capabilities, administrator approval, and availability.
-- Distance between the selected breakdown location and the garage.
-
-The matching workflow records offers and provider responses. If available offers are unsuccessful, the driver can retry matching on the existing request, subject to the system's retry rules.
+Matching evaluates configured garage capabilities and eligibility, including vehicle type, make, fuel type, issue or fault area, assistance type, garage availability and approval, and geographic distance. Garage offers and responses are recorded. Where the matching workflow permits, a driver can retry matching on the existing request without creating a duplicate request.
 
 ## Roadside Assistance Workflow
 
-1. The driver selects a vehicle and reports a breakdown, either through guided diagnostics or direct assistance.
-2. The driver selects the breakdown location and submits an assistance request.
-3. The system identifies compatible, available, approved garages and issues matching offers.
-4. A garage accepts an offer and updates the job as assistance progresses.
-5. The garage marks the work as finished, and the driver confirms completion.
-6. The driver opens Stripe-hosted Checkout to perform a **test card payment**.
-7. The backend verifies payment events through Stripe webhooks and updates the request's payment status.
+1. A Driver selects a vehicle and follows guided diagnostics or requests direct assistance.
+2. The Driver confirms the breakdown location and submits the request.
+3. The backend identifies eligible garages and generates offers.
+4. A Garage Provider accepts an offer and assigns a mechanic with contact details and a consent-confirmed Google Maps sharing link.
+5. When the garage marks the job **On the way**, the Driver can use **Track Mechanic** to open the external sharing link. The garage continues to update job progress, such as **Arrived** and **In progress**.
+6. The garage marks the work as finished and records the service charge and work summary.
+7. The Driver reviews the work and amount, then confirms completion.
+8. The Driver completes Stripe Checkout in test mode; the backend verifies the payment event and updates the payment record.
 
-### Core Workflow Rules
+### Workflow and Access Rules
 
-- A Driver account may have **only one active roadside assistance request at a time**, regardless of the number of registered vehicles.
-- A garage may manage multiple jobs, but only approved and available garages are eligible for matching.
-- Diagnostic guidance does not automatically create an assistance request.
-- A completed but unpaid job prevents the driver from opening another assistance request until its payment requirement is resolved.
-- Returning from the payment page does not, by itself, mark a transaction as paid; payment confirmation is handled by the backend.
-- Request access and sensitive details are restricted by authentication, account role, ownership, and workflow state.
+- A Driver account can have **only one active roadside assistance request at a time**, regardless of the number of registered vehicles.
+- A Garage Provider can manage several jobs concurrently. Garage approval alone does not automatically enable offer availability.
+- Completing a diagnostic questionnaire does **not** automatically create an assistance request.
+- A completed request with an outstanding payment requirement blocks a new request until that requirement is resolved.
+- A return from the Stripe payment page does not itself establish payment success. Verified backend payment events determine the recorded payment status.
+- Authenticated account roles, request ownership, accepted-garage assignment, and workflow status control access to sensitive request and mechanic details.
+
+## Location and Status Updates
+
+RoadAssist uses `flutter_map`, map tiles, location services, and place search for selecting breakdown and garage locations. **Mechanic live-location viewing is a separate, external Google Maps feature.** The garage supplies a sharing link, which the Driver can open while the mechanic is travelling.
+
+RoadAssist **does not** continuously obtain, store, or stream the mechanic's live GPS coordinates. The external link may depend on the mechanic's Google Maps sharing settings, permissions, and sharing duration. Opening it can reveal information supplied by Google Maps, such as the sharing account's identity. The application cannot independently verify that a submitted link is still providing a live location.
+
+Driver request views and Garage Home/Jobs views use foreground periodic refresh (approximately 15 seconds) for request and job statuses. This refresh is **not** a live GPS stream or push notification system. Tracking access is removed from completed requests; assigned-mechanic name and phone remain available in the relevant Done-tab details.
+
+For implementation and privacy boundaries, see [Mechanic Assignment and Location Sharing](docs/mechanic_assignment_and_location_sharing.md).
 
 ## Technology Stack
 
 | Component | Technology |
 |---|---|
-| Mobile application | Flutter, Dart (Android) |
-| Backend | Python, Django, Django REST Framework |
+| Android client | Flutter and Dart |
+| API and business logic | Python, Django, Django REST Framework |
 | Database | PostgreSQL |
-| Authentication | JWT / SimpleJWT, token blacklisting, secure mobile token storage |
-| Maps and location | `flutter_map`, OpenStreetMap-based map tiles, device location, and place search |
-| Online payments | Stripe Checkout and webhook verification (**test mode**) |
+| Authentication | JWT / SimpleJWT, refresh-token blacklisting, secure mobile token storage |
+| Maps and search | `flutter_map`, map tiles, device location, place search |
+| External mechanic location sharing | Google Maps sharing links opened outside the RoadAssist map |
+| Payments | Stripe Checkout and signed webhook verification (**test mode only**) |
 | Administration | Django Admin |
-| API and automated testing | Postman, Django test framework, Flutter test framework |
-| Development and version control | VS Code, Android Studio, Git, GitHub |
-
-## System Architecture
-
-RoadAssist follows a client-server architecture:
-
-- The **Flutter Android application** provides Driver and Garage interfaces and communicates with backend REST endpoints.
-- The **Django REST Framework backend** handles authentication, authorization, diagnostics, matching, request state transitions, and payment processing.
-- **PostgreSQL** stores the application's structured data.
-- **Django Admin** provides authenticated administrative management.
-- **External services** support maps/location functionality and Stripe's test-mode payment checkout.
+| Testing | Django test framework, Flutter test framework, Postman |
+| Development and source control | VS Code, Android Studio, Git and GitHub |
 
 ## Repository Structure
 
-| Directory | Contents |
+| Path | Description |
 |---|---|
-| `backend/` | Django project, REST APIs, data models, migrations, business logic, and backend tests |
-| `mobile/` | Flutter Android application, UI components, services, and automated tests |
-| `docs/` | Technical design and development milestone documentation |
-| `README.md` | Application overview |
+| `backend/` | Django project, REST APIs, models, migrations, business rules, and backend tests |
+| `mobile/` | Flutter Android client, role-specific interfaces, services, and automated tests |
+| `docs/` | Current technical documentation, evaluation notes, and historical milestone records |
+| `README.md` | Repository overview and links to supporting documentation |
 
-## Testing and Verification
+### Technical Documentation
 
-The application has been checked through automated tests and Android device testing covering authentication, session management, vehicle and profile workflows, diagnostics, request handling, garage operations, navigation, and payment integration.
+- [Application Implementation Overview](docs/application_implementation_overview.md) — architecture, implemented workflows, boundaries and verification.
+- [Mechanic Assignment and Location Sharing](docs/mechanic_assignment_and_location_sharing.md) — consent, status-dependent access, external links and limitations.
+- [Objective 5 Technical Evaluation](docs/objective5_technical_evaluation.md) — measured backend response times and controlled matching evaluations.
 
-The final UI-polish regression run reported:
+Historical Phase 0, Phase 3A, Phase 5B.6 and Phase 5B.7 notes preserve the scope and evidence of their original milestones; earlier test counts in those files are not the final application test totals.
 
-- **1,637 Flutter tests passed.**
-- **`flutter analyze`: No issues found.**
-- Driver and Garage interfaces visually checked on Android devices.
+## Development and Verification
 
-## Payment Environment
+The application runs as a Flutter Android client communicating with a Django REST backend backed by PostgreSQL. Running it locally requires the project's dependencies, database configuration, and appropriate development environment settings. Features that use email delivery, location services, Google Maps sharing, or Stripe Checkout require those external services to be configured or available. **Never commit secrets, real credentials, or private sharing links to the repository.**
 
-**RoadAssist integrates Stripe in test mode only.** The Checkout and webhook workflow demonstrates online card-payment processing without collecting live card payments. RoadAssist is an implemented academic prototype and is not presented as a deployed commercial roadside assistance service.
+After configuring the local environment, the following commands run the automated checks:
+
+```powershell
+# From the repository's backend/ directory, with Python dependencies configured:
+$env:ROADASSIST_DB_BACKEND = "postgresql"
+python manage.py test
+
+# From the repository's mobile/ directory, with Flutter configured:
+flutter analyze
+flutter test
+```
+
+### Latest Recorded Verification — 22 November 2026
+
+| Check | Recorded result |
+|---|---|
+| Flutter automated test suite | **1,658 passed** |
+| Flutter static analysis | **No issues found** |
+| Django automated test suite (PostgreSQL) | **235 tests: 234 passed, 1 skipped** |
+| Mechanic-sharing Django tests | **18 passed** |
+| Android visual and workflow checks | Driver and Garage flows checked on physical Android device and emulator |
+
+The single skipped backend test concerns SQLite-specific behaviour when the suite is run with PostgreSQL. These are local development and regression results, not production load or security certifications.
+
+The [Objective 5 Technical Evaluation](docs/objective5_technical_evaluation.md) separately reports response-time measurements and **30/30 correct outcomes for predefined synthetic matching scenarios**. That result describes controlled eligibility decisions, **not** universal real-world matching accuracy.
+
+**User acceptance testing (UAT):** Participant survey responses and user-satisfaction results are not included in the above verification totals. They are a separate evaluation activity and should be documented only after responses have been collected and analysed.
+
+## Project Scope
+
+RoadAssist demonstrates an integrated rule-based roadside-assistance workflow for academic evaluation. It does not offer production garage dispatch, independently verified live tracking, push notifications, real-money payment processing, or a guaranteed mechanical diagnosis. Online payments are restricted to **Stripe test mode**.

@@ -170,6 +170,7 @@ class _DiagnosticAdapter implements HttpClientAdapter {
   int category401s = 0;
   _SubmitResponder? onSubmit;
   FutureOr<ResponseBody> Function(RequestOptions)? onEligibility;
+  String? blockingRequestStatus;
   Future<void> Function()? beforeQuestions;
   int eligibilityReplies = 0;
 
@@ -323,7 +324,36 @@ class _DiagnosticAdapter implements HttpClientAdapter {
         if (options.method != 'GET') {
           throw StateError('This navigation fixture permits request GET only.');
         }
-        return _json(200, <Object>[]);
+        final status = blockingRequestStatus;
+        return _json(200, [
+          if (status != null)
+            {
+              'id': 120,
+              'vehicle': _vehicle(activeVehicleId, active: true),
+              'issue_report': {
+                'id': 91,
+                'description': 'Car stopped safely.',
+              },
+              'issue_category_name': 'Starting and battery',
+              'status': status,
+              'status_display': status,
+              'assistance_type': 'assessment',
+              'breakdown_latitude': '6.914000',
+              'breakdown_longitude': '79.965000',
+              'breakdown_address': 'Test roadside location',
+              'driver_notes': '',
+              'payment_eligible': false,
+              'requested_at': '2026-11-21T10:00:00Z',
+              'status_history': [
+                {
+                  'id': 1,
+                  'status': 'requested',
+                  'note': 'Driver created request.',
+                  'created_at': '2026-11-21T10:00:00Z',
+                },
+              ],
+            },
+        ]);
       default:
         throw StateError('Unexpected fixture endpoint: ${options.uri.path}');
     }
@@ -599,6 +629,9 @@ void main() {
     ) async {
       final h = _Harness();
       h.adapter.onEligibility = (_) => _eligibilityReply(reason);
+      if (reason == 'active_request') {
+        h.adapter.blockingRequestStatus = 'matched';
+      }
       await h.mount(tester);
       await _openAssistanceChoice(tester, h);
 
@@ -627,6 +660,27 @@ void main() {
         );
       }
 
+      // Both unpaid-completed and currently-active requests must have the
+      // same visible red warning treatment; the copy and target tab differ.
+      final warning = _key('diagnostic_assistance_eligibility_notice');
+      expect(warning, findsOneWidget);
+      final alertCard = tester.widget<Card>(
+        find.ancestor(of: warning, matching: find.byType(Card)).first,
+      );
+      expect(alertCard.color, const Color(0xFFFFF1F1));
+      expect(alertCard.shape, isA<RoundedRectangleBorder>());
+      final alertBorder = (alertCard.shape! as RoundedRectangleBorder).side;
+      expect(alertBorder.color, const Color(0xFFDC9A9A));
+      expect(alertBorder.width, 1.2);
+      final warningText = tester.widget<Text>(
+        find.descendant(of: warning, matching: find.byType(Text)),
+      );
+      expect(warningText.style?.fontWeight, FontWeight.w600);
+      expect(
+        warningText.style?.color,
+        Theme.of(tester.element(warning)).colorScheme.error,
+      );
+
       await _tap(tester, 'diagnostic_eligibility_my_requests');
       expect(_key('driver_my_requests'), findsOneWidget);
       expect(
@@ -636,8 +690,9 @@ void main() {
         2,
       );
       expect(
-        h.adapter.forPath(ApiConfig.serviceRequestsEndpoint).single.method,
-        'GET',
+        h.adapter.forPath(ApiConfig.serviceRequestsEndpoint)
+            .every((call) => call.method == 'GET'),
+        isTrue,
       );
 
       await _tap(tester, 'account_home_button');
@@ -1116,6 +1171,26 @@ void main() {
     );
     _expectEligibilityReads(h, 1);
     expect(h.adapter.submissions, isEmpty);
+    _expectNoAssistanceMutation(h);
+  });
+
+  testWidgets('blocked accepted request opens the Active tab directly', (
+    tester,
+  ) async {
+    final h = _Harness();
+    h.adapter.onEligibility = (_) => _eligibilityReply('active_request');
+    h.adapter.blockingRequestStatus = 'accepted';
+    await h.mount(tester);
+    await _openAssistanceChoice(tester, h);
+    await _tap(tester, 'diagnostic_choose_direct_assistance');
+    await _tap(tester, 'diagnostic_eligibility_my_requests');
+
+    expect(_key('driver_my_requests'), findsOneWidget);
+    final tabBar = tester.widget<TabBar>(_key('driver_requests_tab_bar'));
+    expect(tabBar.controller?.index ??
+        DefaultTabController.of(tester.element(_key('driver_requests_tab_bar'))).index,
+        1);
+    _expectEligibilityReads(h, 1);
     _expectNoAssistanceMutation(h);
   });
 

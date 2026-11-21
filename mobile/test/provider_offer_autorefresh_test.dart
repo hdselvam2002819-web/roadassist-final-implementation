@@ -8,6 +8,7 @@ import 'package:roadassist_mobile/services/provider_workflow_service.dart';
 import 'package:roadassist_mobile/services/token_storage_service.dart';
 import 'package:roadassist_mobile/services/phone_dialer.dart';
 import 'package:roadassist_mobile/widgets/request_guidance.dart';
+import 'package:roadassist_mobile/widgets/breakdown_location_panel.dart';
 import 'package:roadassist_mobile/services/api_exception.dart';
 
 class _ProviderService extends ProviderWorkflowService {
@@ -15,6 +16,9 @@ class _ProviderService extends ProviderWorkflowService {
 
   int offerReads = 0;
   int jobReads = 0;
+  int acceptAttempts = 0;
+  bool failAcceptance = false;
+  ProviderJob? acceptanceResult;
   final rejectedIds = <int>[];
   bool failAssignedRead = false;
   List<ProviderOffer> pendingOffers = [];
@@ -58,6 +62,21 @@ class _ProviderService extends ProviderWorkflowService {
   }
 
   @override
+  Future<ProviderJob> acceptOffer(int matchId) async {
+    acceptAttempts++;
+    if (failAcceptance) {
+      throw const ApiException('The accept request was not confirmed.');
+    }
+    final job = acceptanceResult!;
+    pendingOffers = [
+      for (final offer in pendingOffers)
+        if (offer.matchId != matchId) offer,
+    ];
+    assigned = [...assigned, job];
+    return job;
+  }
+
+  @override
   Future<void> rejectOffer(int matchId) async {
     rejectedIds.add(matchId);
     pendingOffers = [
@@ -69,6 +88,63 @@ class _ProviderService extends ProviderWorkflowService {
   }
 }
 
+// The same request is initially a privacy-preserving offer, then becomes an
+// assigned job with Driver contact details after the server confirms accept.
+const _acceptNavigationOffer = ProviderOffer(
+  matchId: 42,
+  distanceKm: '1.2',
+  matchReason: 'Garage matches this test request.',
+  job: ProviderJob(
+    id: 73,
+    status: 'matched',
+    statusLabel: 'Matched',
+    vehicle: 'Toyota Corolla',
+    vehicleType: 'car',
+    category: 'Starting and battery',
+    issueDescription: 'Battery seems flat',
+    recommendedAction: 'Inspect safely.',
+    safetyWarning: 'Stop in a safe place.',
+    urgency: 'High',
+    assistanceType: 'assessment',
+    placeLabel: null,
+    breakdownAddress: '',
+    latitude: null,
+    longitude: null,
+    driverNotes: '',
+    driverName: null,
+    driverPhone: null,
+    providerNotes: '',
+    finalCharge: null,
+    chargeRevision: 0,
+    workSummary: '',
+  ),
+);
+
+const _acceptedNavigationJob = ProviderJob(
+  id: 73,
+  status: 'accepted',
+  statusLabel: 'Accepted',
+  vehicle: 'Toyota Corolla',
+  vehicleType: 'car',
+  category: 'Starting and battery',
+  issueDescription: 'Battery seems flat',
+  recommendedAction: 'Inspect safely.',
+  safetyWarning: 'Stop in a safe place.',
+  urgency: 'High',
+  assistanceType: 'assessment',
+  placeLabel: 'Test roadside position',
+  breakdownAddress: 'Test landmark',
+  latitude: 6.914,
+  longitude: 79.965,
+  driverNotes: '',
+  driverName: 'Test Driver',
+  driverPhone: '0770000000',
+  providerNotes: '',
+  finalCharge: null,
+  chargeRevision: 0,
+  workSummary: '',
+);
+
 void main() {
   test('Dialer sanitizes numbers and rejects unsafe URI targets', () {
     expect(normalizeDialablePhoneNumber('077 000-0000'), '0770000000');
@@ -77,6 +153,136 @@ void main() {
     expect(normalizeDialablePhoneNumber('tel:0770000000'), isNull);
     expect(normalizeDialablePhoneNumber('*#21#'), isNull);
     expect(normalizeDialablePhoneNumber('0770000000\nhttp://evil'), isNull);
+  });
+
+  testWidgets('Confirmed accept opens Jobs Active and selects its tab', (
+    tester,
+  ) async {
+    final service = _ProviderService()
+      ..pendingOffers = [_acceptNavigationOffer]
+      ..acceptanceResult = _acceptedNavigationJob;
+    var parentTab = 1;
+    final navigationCalls = <int>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setParent) => Scaffold(
+            body: SingleChildScrollView(
+              child: ProviderHomeScreen(
+                username: 'test-garage',
+                service: service,
+                isSessionCurrent: () => true,
+                selectedTab: parentTab,
+                onSelectTab: (tab) {
+                  navigationCalls.add(tab);
+                  setParent(() => parentTab = tab);
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final accept = find.byKey(const Key('provider_accept_offer_42'));
+    expect(accept, findsOneWidget);
+    await tester.ensureVisible(accept);
+    await tester.tap(accept);
+    await tester.pumpAndSettle();
+
+    final confirm = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.widgetWithText(FilledButton, 'Accept job'),
+    );
+    expect(confirm, findsOneWidget);
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+
+    expect(service.acceptAttempts, 1);
+    expect(parentTab, 1);
+    expect(navigationCalls, [1]);
+    final tabBar = find.byKey(const Key('provider_jobs_tab_bar'));
+    expect(tabBar, findsOneWidget);
+    expect(DefaultTabController.of(tester.element(tabBar)).index, 1);
+    expect(find.text('Active (1)'), findsOneWidget);
+    expect(find.byKey(const Key('provider_job_toggle_details_73')), findsOneWidget);
+    expect(find.byKey(const Key('provider_accept_offer_42')), findsNothing);
+  });
+
+  testWidgets('Failed accept stays in Jobs New and does not navigate', (
+    tester,
+  ) async {
+    final service = _ProviderService()
+      ..pendingOffers = [_acceptNavigationOffer]
+      ..failAcceptance = true;
+    final navigationCalls = <int>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ProviderHomeScreen(
+              username: 'test-garage',
+              service: service,
+              isSessionCurrent: () => true,
+              selectedTab: 1,
+              onSelectTab: navigationCalls.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final accept = find.byKey(const Key('provider_accept_offer_42'));
+    await tester.ensureVisible(accept);
+    await tester.tap(accept);
+    await tester.pumpAndSettle();
+    final confirm = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.widgetWithText(FilledButton, 'Accept job'),
+    );
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+
+    expect(service.acceptAttempts, 1);
+    expect(navigationCalls, isEmpty);
+    final tabBar = find.byKey(const Key('provider_jobs_tab_bar'));
+    expect(DefaultTabController.of(tester.element(tabBar)).index, 0);
+    expect(find.text('New (1)'), findsOneWidget);
+    expect(find.byKey(const Key('provider_job_toggle_details_73')), findsNothing);
+  });
+
+  testWidgets('Failed initial garage read retries without Refresh button', (
+    tester,
+  ) async {
+    final service = _ProviderService()..failAssignedRead = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ProviderHomeScreen(
+              username: 'test-garage',
+              service: service,
+              isSessionCurrent: () => true,
+              selectedTab: 1,
+              onSelectTab: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('provider_refresh_button')), findsNothing);
+    expect(find.textContaining('try again automatically'), findsOneWidget);
+
+    service.failAssignedRead = false;
+    await tester.pump(const Duration(seconds: 15));
+    await tester.pumpAndSettle();
+
+    expect(service.jobReads, greaterThanOrEqualTo(2));
+    expect(find.text('New (0)'), findsOneWidget);
+    expect(find.byKey(const Key('provider_refresh_button')), findsNothing);
   });
 
   testWidgets('New garage offers appear after foreground automatic refresh', (
@@ -112,6 +318,7 @@ void main() {
           status: 'matched',
           statusLabel: 'Matched',
           vehicle: 'Toyota Corolla',
+          vehicleType: 'motorcycle',
           category: 'Starting and battery',
           issueDescription: 'Car will not start',
           recommendedAction: 'Inspect the battery.',
@@ -139,6 +346,13 @@ void main() {
     expect(service.offerReads, greaterThanOrEqualTo(2));
     expect(find.text('New (1)'), findsOneWidget);
     expect(find.byKey(const Key('provider_accept_offer_42')), findsOneWidget);
+    final offerVehicleIcon =
+        find.byKey(const Key('provider_offer_vehicle_icon_42'));
+    expect(offerVehicleIcon, findsOneWidget);
+    expect(find.descendant(
+      of: offerVehicleIcon,
+      matching: find.byIcon(Icons.two_wheeler_outlined),
+    ), findsOneWidget);
     expect(find.byKey(const Key('provider_job_open_map_8')), findsNothing);
     expect(find.byKey(const Key('provider_call_driver_8')), findsNothing);
     expect(
@@ -204,6 +418,7 @@ void main() {
           status: 'accepted',
           statusLabel: 'Accepted',
           vehicle: 'Toyota Corolla',
+          vehicleType: 'car',
           category: 'Starting and battery',
           issueDescription: 'Car will not start',
           recommendedAction: 'Inspect the battery. Ask for recovery if needed.',
@@ -250,9 +465,15 @@ void main() {
       expect(find.text('Test Driver'), findsOneWidget);
       expect(find.text('0770000000'), findsOneWidget);
       expect(find.byKey(const Key('provider_call_driver_73')), findsOneWidget);
-      // Safety advice is visible before any job progression action.
-      expect(guidance, findsOneWidget);
-      expect(find.text('Do not drive until assessed.'), findsOneWidget);
+      // Main card keeps a prominent safety warning and full text is
+      // accessible under Show details, before the progression action.
+      expect(guidance, findsNothing);
+      expect(
+        find.textContaining('Review safety guidance in Show details'),
+        findsOneWidget,
+      );
+      expect(find.byType(BreakdownLocationPanel), findsOneWidget);
+      expect(find.text('Urgency'), findsOneWidget);
 
       await tester.ensureVisible(toggle);
       await tester.tap(toggle);
@@ -263,7 +484,7 @@ void main() {
       // expansion control, so do not require the optional expansionKey.
       expect(guidance, findsNWidgets(2));
       expect(find.text('Test roadside location'), findsOneWidget);
-      expect(find.text('Test landmark'), findsOneWidget);
+      expect(find.textContaining('Test landmark'), findsOneWidget);
       expect(find.text('Please bring a battery tester.'), findsOneWidget);
       final guidanceTexts = tester
           .widgetList<RequestGuidance>(guidance)
@@ -280,9 +501,16 @@ void main() {
       await tester.ensureVisible(toggle);
       await tester.tap(toggle);
       await tester.pumpAndSettle();
-      expect(guidance, findsOneWidget);
-      expect(find.text('Do not drive until assessed.'), findsOneWidget);
+      expect(guidance, findsNothing);
+      expect(find.textContaining('Review safety guidance in Show details'),
+          findsOneWidget);
       expect(find.byKey(const Key('provider_advance_job_73')), findsOneWidget);
+      final jobVehicleIcon = find.byKey(const Key('provider_job_vehicle_icon_73'));
+      expect(jobVehicleIcon, findsOneWidget);
+      expect(find.descendant(
+        of: jobVehicleIcon,
+        matching: find.byIcon(Icons.directions_car_outlined),
+      ), findsOneWidget);
       // The contact shortcut stays in the collapsed job summary.
       expect(find.byKey(const Key('provider_call_driver_73')), findsOneWidget);
       expect(map, findsOneWidget);
@@ -348,6 +576,76 @@ void main() {
     expect(find.textContaining('still pending verification'), findsOneWidget);
     expect(find.byKey(const Key('provider_call_driver_74')), findsOneWidget);
   });
+
+  for (final payment in ['pending', 'paid']) {
+    testWidgets('Completed $payment retains mechanic in Show details without location link',
+        (tester) async {
+      final service = _ProviderService()
+        ..assigned = [
+          ProviderJob(
+            id: 75,
+            status: 'completed',
+            statusLabel: 'Completed',
+            paymentStatus: payment,
+            vehicle: 'Toyota Corolla',
+            category: 'Starting and battery',
+            issueDescription: 'Car will not start',
+            recommendedAction: 'Inspect the battery.',
+            safetyWarning: 'Do not drive until assessed.',
+            urgency: 'High',
+            assistanceType: 'assessment',
+            placeLabel: 'Test roadside location',
+            breakdownAddress: 'Test landmark',
+            latitude: 6.914,
+            longitude: 79.965,
+            driverNotes: '',
+            driverName: 'Test Driver',
+            driverPhone: '0770000000',
+            providerNotes: '',
+            finalCharge: '2000.00',
+            chargeRevision: 3,
+            workSummary: 'Changed the battery',
+            assignedMechanic: const AssignedMechanicDetails(
+              name: 'Fictional Completed Mechanic',
+              phone: '0771234567',
+              liveLocationUrl: 'https://maps.app.goo.gl/DoNotShow456',
+            ),
+          ),
+        ];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ProviderHomeScreen(
+                username: 'test-garage',
+                service: service,
+                isSessionCurrent: () => true,
+                selectedTab: 1,
+                onSelectTab: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Done (1)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Fictional Completed Mechanic'), findsNothing);
+      final showDetails = find.byKey(const Key('provider_job_toggle_details_75'));
+      await tester.ensureVisible(showDetails);
+      await tester.tap(showDetails);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('provider_completed_mechanic_name_75')),
+          findsOneWidget);
+      expect(find.byKey(const Key('provider_completed_mechanic_phone_75')),
+          findsOneWidget);
+      expect(find.byKey(const Key('provider_completed_call_mechanic_75')),
+          findsOneWidget);
+      expect(find.byKey(const Key('provider_edit_mechanic_75')), findsNothing);
+      expect(find.textContaining('https://maps.app.goo.gl'), findsNothing);
+      expect(find.text('Google Maps sharing link saved'), findsNothing);
+    });
+  }
 
   test('Pending offers discard private breakdown location and notes', () {
     final job = ProviderJob.fromJson({

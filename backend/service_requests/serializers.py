@@ -29,10 +29,12 @@ def _mechanic_data(obj, *, driver_view):
     return {
         "name": obj.assigned_mechanic_name,
         "phone": obj.assigned_mechanic_phone,
-        # A driver only needs a tracking link while the mechanic is travelling.
+        # Driver tracking begins only when travel has actually started.
+        # Mechanic contact remains available on accepted/arrived jobs.
         "live_location_url": (
             obj.assigned_mechanic_location_url
-            if not driver_view or obj.status == ServiceRequest.Status.ON_THE_WAY
+            if obj.status != ServiceRequest.Status.COMPLETED
+            and (not driver_view or obj.status == ServiceRequest.Status.ON_THE_WAY)
             else None
         ),
     }

@@ -342,6 +342,7 @@ class ProviderJob {
     required this.status,
     required this.statusLabel,
     required this.vehicle,
+    this.vehicleType,
     required this.category,
     required this.issueDescription,
     required this.recommendedAction,
@@ -370,6 +371,7 @@ class ProviderJob {
   final String status;
   final String statusLabel;
   final String vehicle;
+  final String? vehicleType;
   final String category;
   final String issueDescription;
   final String recommendedAction;
@@ -495,6 +497,7 @@ class ProviderJob {
           _optionalText(data['status_display']) ??
           _requiredText(data['status']).replaceAll('_', ' '),
       vehicle: [model, ?registration].join(' · '),
+      vehicleType: _optionalText(vehicleData['vehicle_type']),
       category: _optionalText(data['issue_category_name']) ?? 'Vehicle issue',
       issueDescription: _text(report['description']),
       assessmentMode: mode,

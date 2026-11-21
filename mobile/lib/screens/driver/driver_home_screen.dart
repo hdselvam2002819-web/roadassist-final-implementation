@@ -19,6 +19,8 @@ class DriverHomeScreen extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
+          // Align the introduction slightly lower within the Driver Home tab.
+          const SizedBox(height: 10),
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
@@ -88,8 +90,9 @@ class DriverHomeScreen extends StatelessWidget {
               ),
             ],
           ),
-          // A short hint, not a second navigation explanation.
-          const SizedBox(height: 14),
+          // Match the breathing room between the approval badge and
+          // garage status card on Garage Home.
+          const SizedBox(height: 36),
           Text(
             'Need roadside help? Start here.',
             key: const Key('driver_home_upcoming_message'),

@@ -394,11 +394,6 @@ class _MyVehiclesScreenState extends State<MyVehiclesScreen>
     final colors = theme.colorScheme;
     final confirming = identical(_confirmation, vehicle);
     final canChange = !_busy && !_needsRefresh && _confirmation == null;
-    final IconData? vehicleIcon = switch (vehicle.vehicleType) {
-      'car' => Icons.directions_car_outlined,
-      'motorcycle' => Icons.two_wheeler_outlined,
-      _ => null,
-    };
 
     return Container(
       key: ValueKey('vehicle_${vehicle.id}'),
@@ -414,6 +409,7 @@ class _MyVehiclesScreenState extends State<MyVehiclesScreen>
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
                 child: Text(
@@ -423,19 +419,13 @@ class _MyVehiclesScreenState extends State<MyVehiclesScreen>
                   ),
                 ),
               ),
-              if (vehicleIcon != null) ...[
-                const SizedBox(width: 12),
-                ExcludeSemantics(
-                  child: Icon(
-                    vehicleIcon,
-                    key: Key(
-                      'vehicle_type_icon_${vehicle.vehicleType}_${vehicle.id}',
-                    ),
-                    size: 26,
-                    color: const Color(0xFF0B5D6B),
-                  ),
-                ),
-              ],
+              const SizedBox(width: 12),
+              Icon(
+                Icons.directions_car_outlined,
+                key: Key('vehicle_card_icon_${vehicle.id}'),
+                color: const Color(0xFF0A6170),
+                size: 28,
+              ),
             ],
           ),
           const SizedBox(height: 8),
@@ -446,14 +436,57 @@ class _MyVehiclesScreenState extends State<MyVehiclesScreen>
             '${vehicle.fuelTypeLabel}',
           ),
           const SizedBox(height: 8),
-          Text(vehicle.isActive ? 'Active' : 'Archived'),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              key: Key('vehicle_status_badge_${vehicle.id}'),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              decoration: BoxDecoration(
+                color: vehicle.isActive
+                    ? const Color(0xFFD7ECCB)
+                    : const Color(0xFFF0EDF6),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: vehicle.isActive
+                      ? const Color(0xFF82B77F)
+                      : const Color(0xFFCEC4DD),
+                ),
+              ),
+              child: Text(
+                vehicle.isActive ? 'Active' : 'Archived',
+                style: theme.textTheme.labelLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: vehicle.isActive
+                      ? const Color(0xFF215E2C)
+                      : const Color(0xFF654B80),
+                ),
+              ),
+            ),
+          ),
           const SizedBox(height: 16),
           if (confirming) ...[
-            Text(
-              vehicle.isActive
-                  ? 'Archive this vehicle? Its history will be kept, but it '
-                        'cannot be selected for new breakdown reports.'
-                  : 'Restore this vehicle for future breakdown reports?',
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.info_outline,
+                  color: colors.primary,
+                  size: 20,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    vehicle.isActive
+                        ? 'Archive this vehicle? Its history will be kept, but it '
+                            'cannot be selected for new breakdown reports.'
+                        : 'Restore this vehicle for future breakdown reports?',
+                    key: Key('vehicle_status_confirmation_${vehicle.id}'),
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 12),
             Wrap(
