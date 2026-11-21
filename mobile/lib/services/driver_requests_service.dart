@@ -202,6 +202,37 @@ class DriverMatchingInfo {
 
 /// Validated, driver-owned data received from the authenticated Django API.
 /// The UI never guesses that a payment was made or a provider accepted.
+class DriverAssignedMechanic {
+  const DriverAssignedMechanic({
+    required this.name,
+    required this.phone,
+    this.liveLocationUrl,
+  });
+
+  final String name;
+  final String phone;
+  final String? liveLocationUrl;
+
+  factory DriverAssignedMechanic.fromJson(Object? source) {
+    if (source is! Map || source['name'] is! String ||
+        source['phone'] is! String ||
+        (source['live_location_url'] != null &&
+            source['live_location_url'] is! String)) {
+      throw const ApiException('The assigned mechanic details were invalid.');
+    }
+    final name = (source['name'] as String).trim();
+    final phone = (source['phone'] as String).trim();
+    if (name.isEmpty || phone.isEmpty) {
+      throw const ApiException('The assigned mechanic details were incomplete.');
+    }
+    return DriverAssignedMechanic(
+      name: name,
+      phone: phone,
+      liveLocationUrl: source['live_location_url'] as String?,
+    );
+  }
+}
+
 class DriverRequestInfo {
   const DriverRequestInfo({
     required this.id,
@@ -229,6 +260,7 @@ class DriverRequestInfo {
     this.serviceChargeRevision = 0,
     this.workSummary = '',
     this.matching,
+    this.assignedMechanic,
   });
 
   final int id;
@@ -260,6 +292,7 @@ class DriverRequestInfo {
   final int serviceChargeRevision;
   final String workSummary;
   final DriverMatchingInfo? matching;
+  final DriverAssignedMechanic? assignedMechanic;
 
   bool get hasRecordedCharge => finalServiceCharge != null;
 
@@ -649,6 +682,9 @@ class DriverRequestsService {
       serviceChargeRevision: revision,
       workSummary: summary,
       matching: matching,
+      assignedMechanic: row?['assigned_mechanic'] == null
+          ? null
+          : DriverAssignedMechanic.fromJson(row!['assigned_mechanic']),
       history: List<DriverRequestEvent>.unmodifiable(events),
     );
   }

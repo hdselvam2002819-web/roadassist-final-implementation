@@ -1,4 +1,6 @@
 from decimal import Decimal
+import re
+from urllib.parse import urlsplit
 
 from rest_framework import serializers
 
@@ -18,6 +20,75 @@ from .models import (
 from collections.abc import Mapping
 
 from .safety import AssistanceType
+
+
+def _mechanic_data(obj, *, driver_view):
+    """Expose private mechanic details only via request-owner/assigned-garage APIs."""
+    if not obj.accepted_provider_id or not obj.assigned_mechanic_name:
+        return None
+    return {
+        "name": obj.assigned_mechanic_name,
+        "phone": obj.assigned_mechanic_phone,
+        # A driver only needs a tracking link while the mechanic is travelling.
+        "live_location_url": (
+            obj.assigned_mechanic_location_url
+            if not driver_view or obj.status == ServiceRequest.Status.ON_THE_WAY
+            else None
+        ),
+    }
+
+
+class AssignedMechanicWriteSerializer(serializers.Serializer):
+    name = serializers.CharField(min_length=2, max_length=120, trim_whitespace=True)
+    phone = serializers.CharField(min_length=8, max_length=25, trim_whitespace=True)
+    live_location_url = serializers.URLField(max_length=2048)
+    consent_confirmed = serializers.BooleanField(required=True)
+
+    def to_internal_value(self, data):
+        if not isinstance(data, Mapping) or set(data) != set(self.fields):
+            raise serializers.ValidationError(
+                {"detail": "Supply name, phone, live_location_url and consent_confirmed."}
+            )
+        return super().to_internal_value(data)
+
+    def validate_phone(self, value):
+        if not re.fullmatch(r"\+?[0-9][0-9 ()-]{7,24}", value):
+            raise serializers.ValidationError("Enter a valid mechanic contact number.")
+        return value
+
+    def validate_live_location_url(self, value):
+        parts = urlsplit(value)
+        hosts = {
+            "maps.app.goo.gl",
+            "maps.google.com",
+            "www.google.com",
+            "google.com",
+        }
+        try:
+            has_custom_port = parts.port is not None
+        except ValueError:
+            has_custom_port = True
+        if (
+            parts.scheme.lower() != "https"
+            or (parts.hostname or "").lower() not in hosts
+            or parts.username is not None
+            or parts.password is not None
+            or has_custom_port
+            or not parts.path.strip("/")
+        ):
+            raise serializers.ValidationError(
+                "Paste an HTTPS Google Maps sharing link."
+            )
+        # A correct URL format is not proof that Google Maps is actively
+        # sharing live location: driver call/status fallback is always retained.
+        return value
+
+    def validate_consent_confirmed(self, value):
+        if value is not True:
+            raise serializers.ValidationError(
+                "Confirm that the mechanic agreed to share these details."
+            )
+        return value
 
 
 class MatchingRetrySerializer(serializers.Serializer):
@@ -277,6 +348,11 @@ class RequestStatusHistorySerializer(serializers.ModelSerializer):
 
 
 class ServiceRequestSerializer(serializers.ModelSerializer):
+    assigned_mechanic = serializers.SerializerMethodField()
+
+    def get_assigned_mechanic(self, obj):
+        return _mechanic_data(obj, driver_view=True)
+
     vehicle = VehicleSummarySerializer(read_only=True)
     issue_report = IssueReportSummarySerializer(read_only=True)
     issue_category_name = serializers.CharField(
@@ -337,6 +413,7 @@ class ServiceRequestSerializer(serializers.ModelSerializer):
             "capability_scope",
             "urgency_level_display",
             "driver_notes",
+            "assigned_mechanic",
             "status",
             "status_display",
             "accepted_provider",
@@ -434,6 +511,11 @@ class ProviderIncomingMatchSerializer(serializers.ModelSerializer):
 
 
 class ProviderAssignedServiceRequestSerializer(serializers.ModelSerializer):
+    assigned_mechanic = serializers.SerializerMethodField()
+
+    def get_assigned_mechanic(self, obj):
+        return _mechanic_data(obj, driver_view=False)
+
     driver = DriverContactSummarySerializer(read_only=True)
     vehicle = VehicleSummarySerializer(read_only=True)
     issue_report = IssueReportSummarySerializer(read_only=True)
@@ -493,6 +575,7 @@ class ProviderAssignedServiceRequestSerializer(serializers.ModelSerializer):
             "urgency_level_display",
             "driver_notes",
             "provider_notes",
+            "assigned_mechanic",
             "status",
             "status_display",
             "payment_eligible",

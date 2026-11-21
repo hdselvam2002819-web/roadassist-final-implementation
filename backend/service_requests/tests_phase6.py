@@ -39,6 +39,7 @@ from .services import (
     accept_provider_match,
     cancel_driver_request,
     retry_provider_matching,
+    save_assigned_mechanic,
     transition_provider_status,
 )
 
@@ -508,6 +509,13 @@ class Phase6Tests(APITestCase):
                     request.issue_category.__class__.objects.filter(
                         pk=request.issue_category_id
                     ).update(is_active=False)
+                    save_assigned_mechanic(
+                        request.pk,
+                        provider.user,
+                        name="Fictional Assigned Mechanic",
+                        phone="0771234567",
+                        live_location_url="https://maps.app.goo.gl/TestShare45678",
+                    )
                     transition_provider_status(request.pk, provider.user, "on_the_way")
                     fixtures.activate_references()
 

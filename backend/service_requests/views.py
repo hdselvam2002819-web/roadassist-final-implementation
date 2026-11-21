@@ -13,6 +13,7 @@ from .models import ServiceRequest
 from .serializers import (
     DriverCompletionConfirmationSerializer,
     ProviderAssignedServiceRequestSerializer,
+    AssignedMechanicWriteSerializer,
     ProviderChargeCorrectionSerializer,
     ProviderIncomingMatchSerializer,
     ProviderStatusUpdateSerializer,
@@ -32,6 +33,7 @@ from .services import (
     get_blocking_request,
     reject_provider_match,
     transition_provider_status,
+    save_assigned_mechanic,
     retry_provider_matching,
 )
 
@@ -394,6 +396,40 @@ class ProviderChargeCorrectionView(WorkflowDatabaseErrorMixin, APIView):
                 ),
                 "service_request": ProviderAssignedServiceRequestSerializer(
                     service_request, context={"request": request}
+                ).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class ProviderAssignedMechanicView(WorkflowDatabaseErrorMixin, APIView):
+    permission_classes = [IsAuthenticated, IsProvider]
+    parser_classes = [JSONParser]
+
+    # Flutter's authenticated API client supports PATCH for edits. The
+    # serializer still requires the complete field set on every save.
+    def patch(self, request, pk):
+        serializer = AssignedMechanicWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            saved = save_assigned_mechanic(
+                service_request_id=pk,
+                provider_user=request.user,
+                name=serializer.validated_data["name"],
+                phone=serializer.validated_data["phone"],
+                live_location_url=serializer.validated_data["live_location_url"],
+            )
+        except ServiceWorkflowError as error:
+            return workflow_error_response(error)
+        saved = provider_assigned_queryset(request.user).get(pk=saved.pk)
+        return Response(
+            {
+                "message": (
+                    "Mechanic details saved. The driver will see the updated "
+                    "information in My Requests."
+                ),
+                "service_request": ProviderAssignedServiceRequestSerializer(
+                    saved, context={"request": request}
                 ).data,
             },
             status=status.HTTP_200_OK,

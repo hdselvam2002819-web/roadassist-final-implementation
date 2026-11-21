@@ -315,6 +315,27 @@ class ProviderCapabilityInfo {
   }
 }
 
+class AssignedMechanicDetails {
+  const AssignedMechanicDetails({
+    required this.name,
+    required this.phone,
+    required this.liveLocationUrl,
+  });
+
+  final String name;
+  final String phone;
+  final String? liveLocationUrl;
+
+  factory AssignedMechanicDetails.fromJson(Object? source) {
+    final data = _object(source);
+    return AssignedMechanicDetails(
+      name: _requiredText(data['name']),
+      phone: _requiredText(data['phone']),
+      liveLocationUrl: _optionalText(data['live_location_url']),
+    );
+  }
+}
+
 class ProviderJob {
   const ProviderJob({
     required this.id,
@@ -342,6 +363,7 @@ class ProviderJob {
     this.paymentStatus = 'unavailable',
     this.assessmentMode = 'unrecorded',
     this.preliminaryAssessment = '',
+    this.assignedMechanic,
   });
 
   final int id;
@@ -371,6 +393,7 @@ class ProviderJob {
   final String paymentStatus;
   final String assessmentMode;
   final String preliminaryAssessment;
+  final AssignedMechanicDetails? assignedMechanic;
 
   // No Driver contact is read from incoming (unaccepted) offers.
   bool get isAssigned => driverName != null;
@@ -502,6 +525,9 @@ class ProviderJob {
       chargeRevision: revision,
       workSummary: assigned ? _text(data['work_summary']) : '',
       paymentStatus: paymentStatus,
+      assignedMechanic: assigned && data['assigned_mechanic'] != null
+          ? AssignedMechanicDetails.fromJson(data['assigned_mechanic'])
+          : null,
     );
   }
 }
@@ -878,6 +904,38 @@ class ProviderWorkflowService {
         data['response_status'] != 'rejected') {
       throw const ApiException('Offer rejection could not be confirmed.');
     }
+  }
+
+  /// Assign or update the mechanic for exactly one accepted garage job.
+  /// The backend validates required fields, consent and ownership.
+  Future<ProviderJob> saveAssignedMechanic(
+    int jobId, {
+    required String name,
+    required String phone,
+    required String liveLocationUrl,
+  }) async {
+    final response = await _api.patch(
+      '${ApiConfig.providerAssignedDetailEndpoint(jobId)}mechanic/',
+      data: <String, Object>{
+        'name': name.trim(),
+        'phone': phone.trim(),
+        'live_location_url': liveLocationUrl.trim(),
+        'consent_confirmed': true,
+      },
+    );
+    final root = _object(response.data);
+    if (response.statusCode != 200 || root['service_request'] == null) {
+      throw const ApiException('Mechanic details could not be confirmed.');
+    }
+    final job = ProviderJob.fromJson(root['service_request'], assigned: true);
+    final mechanic = job.assignedMechanic;
+    if (job.id != jobId || mechanic == null ||
+        mechanic.name != name.trim() ||
+        mechanic.phone != phone.trim() ||
+        mechanic.liveLocationUrl != liveLocationUrl.trim()) {
+      throw const ApiException('The saved mechanic details could not be verified.');
+    }
+    return job;
   }
 
   Future<ProviderJob> advanceJob(

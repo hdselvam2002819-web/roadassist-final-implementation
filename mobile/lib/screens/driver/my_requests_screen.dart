@@ -902,6 +902,101 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
     );
   }
 
+  Future<void> _openMechanicDialer(DriverRequestInfo request) async {
+    if (!_current || _cardInteractionBusy) return;
+    final mechanic = request.assignedMechanic;
+    if (mechanic == null ||
+        normalizeDialablePhoneNumber(mechanic.phone) == null) {
+      return;
+    }
+    final opened = await openPhoneDialer(mechanic.phone);
+    if (!_current || opened) return;
+    setState(() => _feedback =
+        'Could not open the Phone app. Check that a dialer is installed.');
+  }
+
+  Future<void> _openMechanicTracking(DriverRequestInfo request) async {
+    if (!_current || _cardInteractionBusy || request.status != 'on_the_way') {
+      return;
+    }
+    final raw = request.assignedMechanic?.liveLocationUrl;
+    if (raw == null) return;
+    final uri = Uri.tryParse(raw);
+    if (uri == null || uri.scheme != 'https' ||
+        !const {'maps.app.goo.gl', 'maps.google.com',
+          'www.google.com', 'google.com'}.contains(uri.host) ||
+        uri.path.isEmpty || uri.userInfo.isNotEmpty || uri.hasPort) {
+      if (_current) {
+        setState(() => _feedback =
+            'The tracking link could not be verified. Call the mechanic instead.');
+      }
+      return;
+    }
+    try {
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!_current || opened) return;
+    } catch (_) {
+      if (!_current) return;
+    }
+    setState(() => _feedback =
+        'Could not open live location. Call the mechanic instead; '
+        'request status updates will continue.');
+  }
+
+  Widget _assignedMechanicPanel(DriverRequestInfo request) {
+    final mechanic = request.assignedMechanic;
+    if (mechanic == null ||
+        !const {'accepted', 'on_the_way', 'arrived', 'in_progress'}
+            .contains(request.status)) {
+      return const SizedBox.shrink();
+    }
+    final canTrack = request.status == 'on_the_way' &&
+        mechanic.liveLocationUrl != null &&
+        mechanic.liveLocationUrl!.trim().isNotEmpty;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Divider(),
+          Text('Assigned Mechanic',
+              style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 6),
+          Text(mechanic.name,
+              key: Key('driver_assigned_mechanic_name_${request.id}')),
+          const SizedBox(height: 4),
+          Text(mechanic.phone,
+              key: Key('driver_assigned_mechanic_phone_${request.id}')),
+          const SizedBox(height: 10),
+          if (canTrack) ...[
+            FilledButton.icon(
+              key: Key('driver_track_mechanic_${request.id}'),
+              onPressed: _cardInteractionBusy
+                  ? null : () => unawaited(_openMechanicTracking(request)),
+              icon: const Icon(Icons.map_outlined),
+              label: const Text('Track Mechanic'),
+            ),
+            const SizedBox(height: 8),
+          ],
+          OutlinedButton.icon(
+            key: Key('driver_call_mechanic_${request.id}'),
+            onPressed: _cardInteractionBusy ||
+                    normalizeDialablePhoneNumber(mechanic.phone) == null
+                ? null : () => unawaited(_openMechanicDialer(request)),
+            icon: const Icon(Icons.call_outlined),
+            label: const Text('Call Mechanic'),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'If live location is unavailable, contact the mechanic directly. '
+            "You can still follow the request's status updates here.",
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _acceptedProviderContact(DriverRequestInfo request) {
     final provider = request.provider!;
     final phone = provider.phone.trim();
@@ -1183,6 +1278,7 @@ class _MyRequestsScreenState extends State<MyRequestsScreen>
               _acceptedProviderContact(request)
             else
               const SizedBox(height: 12),
+            _assignedMechanicPanel(request),
             _matchingPanel(request),
             _requestActions(request),
             if (_performingAction && _cancelRequestId == request.id)

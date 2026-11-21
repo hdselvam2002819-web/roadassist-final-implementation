@@ -851,10 +851,45 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     return _current ? values : null;
   }
 
+  Future<void> _editAssignedMechanic(ProviderJob job) async {
+    if (!_current || _busy) return;
+    final values = await _showManagedDialog<Map<String, String>>(
+      builder: (_) => _AssignedMechanicDialog(job: job),
+    );
+    if (!_current || values == null) return;
+    await _mutate(
+      'mechanic:${job.id}:${job.assignedMechanic?.phone ?? 'new'}:${job.status}',
+      () async {
+        await _service.saveAssignedMechanic(
+          job.id,
+          name: values['name']!,
+          phone: values['phone']!,
+          liveLocationUrl: values['live_location_url']!,
+        );
+        if (!_current || !mounted) return;
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Mechanic details saved. The driver will see the updated '
+                'information in My Requests.',
+              ),
+            ),
+          );
+      },
+      completedMessage: 'Mechanic details saved.',
+    );
+  }
+
   Future<void> _advance(ProviderJob job) async {
     if (!_current || _busy) return;
     final next = job.nextStatus;
     if (next == null) return;
+    if (next == 'on_the_way' && job.assignedMechanic == null) {
+      await _editAssignedMechanic(job);
+      return;
+    }
     if (next == 'awaiting_driver_confirmation') {
       final values = await _chargeDialog(job, correction: false);
       if (!_current || values == null) return;
@@ -1853,6 +1888,40 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                 ],
               ],
               const SizedBox(height: 8),
+              if (!completed &&
+                  const {
+                    'accepted', 'on_the_way', 'arrived', 'in_progress',
+                  }.contains(job.status)) ...[
+                const Divider(height: 24),
+                Text(
+                  'Assigned Mechanic',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 8),
+                if (job.assignedMechanic == null)
+                  const Text(
+                    'No mechanic assigned yet. Add their details before marking the job On the way.',
+                  )
+                else ...[
+                  _field('Mechanic', job.assignedMechanic!.name),
+                  _field('Phone', job.assignedMechanic!.phone),
+                  const Text('Live-location sharing link saved.'),
+                ],
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  key: Key('provider_edit_mechanic_${job.id}'),
+                  onPressed: _busy || _attempted.contains(
+                    'mechanic:${job.id}:${job.assignedMechanic?.phone ?? 'new'}:${job.status}',
+                  ) ? null : () => unawaited(_editAssignedMechanic(job)),
+                  icon: Icon(job.assignedMechanic == null
+                      ? Icons.person_add_alt_1_outlined
+                      : Icons.edit_outlined),
+                  label: Text(job.assignedMechanic == null
+                      ? 'Add Mechanic Details'
+                      : 'Edit Mechanic Details'),
+                ),
+                const SizedBox(height: 8),
+              ],
               if (!completed)
                 OutlinedButton.icon(
                   key: Key('provider_job_open_map_${job.id}'),
@@ -2530,6 +2599,138 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     _description.dispose();
     super.dispose();
   }
+}
+
+class _AssignedMechanicDialog extends StatefulWidget {
+  const _AssignedMechanicDialog({required this.job});
+  final ProviderJob job;
+
+  @override
+  State<_AssignedMechanicDialog> createState() => _AssignedMechanicDialogState();
+}
+
+class _AssignedMechanicDialogState extends State<_AssignedMechanicDialog> {
+  final _form = GlobalKey<FormState>();
+  late final TextEditingController _name;
+  late final TextEditingController _phone;
+  late final TextEditingController _link;
+  bool _consent = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _name = TextEditingController(text: widget.job.assignedMechanic?.name ?? '');
+    _phone = TextEditingController(text: widget.job.assignedMechanic?.phone ?? '');
+    _link = TextEditingController(
+      text: widget.job.assignedMechanic?.liveLocationUrl ?? '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _phone.dispose();
+    _link.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
+    title: Text(widget.job.assignedMechanic == null
+        ? 'Assign Mechanic' : 'Edit Mechanic Details'),
+    content: Form(
+      key: _form,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('Enter the mechanic attending this request. '
+              'They must start Google Maps live-location sharing and send '
+              'the link to the garage.'),
+          const SizedBox(height: 12),
+          TextFormField(
+            key: const Key('provider_mechanic_name'),
+            controller: _name,
+            maxLength: 120,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(
+              labelText: 'Mechanic full name *',
+              border: OutlineInputBorder(),
+            ),
+            validator: (value) => (value?.trim().length ?? 0) < 2
+                ? "Enter the mechanic's name." : null,
+          ),
+          const SizedBox(height: 8),
+          TextFormField(
+            key: const Key('provider_mechanic_phone'),
+            controller: _phone,
+            maxLength: 25,
+            keyboardType: TextInputType.phone,
+            decoration: const InputDecoration(
+              labelText: 'Mechanic phone number *',
+              border: OutlineInputBorder(),
+            ),
+            validator: (value) =>
+                !RegExp(r'^\+?[0-9][0-9 ()-]{7,24}$')
+                    .hasMatch(value?.trim() ?? '')
+                ? 'Enter a valid phone number.' : null,
+          ),
+          const SizedBox(height: 8),
+          TextFormField(
+            key: const Key('provider_mechanic_link'),
+            controller: _link,
+            maxLength: 2048,
+            minLines: 2,
+            maxLines: 3,
+            keyboardType: TextInputType.url,
+            decoration: const InputDecoration(
+              labelText: 'Google Maps live-location link *',
+              border: OutlineInputBorder(),
+            ),
+            validator: (value) {
+              final uri = Uri.tryParse(value?.trim() ?? '');
+              if (uri == null || uri.scheme != 'https' ||
+                  !const {'maps.app.goo.gl', 'maps.google.com',
+                    'www.google.com', 'google.com'}.contains(uri.host) ||
+                  uri.path.isEmpty || uri.userInfo.isNotEmpty || uri.hasPort) {
+                return 'Paste an HTTPS Google Maps sharing link.';
+              }
+              return null;
+            },
+          ),
+          CheckboxListTile(
+            key: const Key('provider_mechanic_consent'),
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            title: const Text('The mechanic has agreed to share their '
+                'contact details and live location with this driver.'),
+            value: _consent,
+            onChanged: (value) => setState(() => _consent = value == true),
+          ),
+          if (!_consent) const Text('Consent confirmation is required.'),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        key: const Key('provider_mechanic_save'),
+        onPressed: () {
+          if (!_consent || !(_form.currentState?.validate() ?? false)) return;
+          Navigator.pop(context, <String, String>{
+            'name': _name.text.trim(),
+            'phone': _phone.text.trim(),
+            'live_location_url': _link.text.trim(),
+          });
+        },
+        child: const Text('Save Mechanic Details'),
+      ),
+    ],
+  );
 }
 
 /// Controllers belong to the dialog route, and are disposed only when its
