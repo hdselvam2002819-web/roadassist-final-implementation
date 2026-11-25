@@ -79,7 +79,7 @@ A future production implementation could consider authenticated mechanic identit
 
 ## Verification
 
-The mechanic-assignment backend test module recorded **18 passing tests** in the local PostgreSQL testing environment. The full Django regression run reported **235 discovered tests, with 234 passed and 1 skipped**; the full Flutter regression run reported **1,658 passed** with clean static analysis (recorded 22 November 2026).
+The mechanic-assignment backend test module recorded **18 passing tests** in the local PostgreSQL testing environment. The full Django regression run reported **235 discovered tests, with 234 passed and 1 skipped**; the full Flutter regression run reported **1,658 passed** with clean static analysis (recorded 25 November 2026).
 
 Relevant implementation and test locations include:
 
@@ -90,3 +90,11 @@ Relevant implementation and test locations include:
 - `mobile/test/` — widget and workflow regression tests.
 
 For the complete system context, see the [Application Implementation Overview](application_implementation_overview.md) and the repository [README](../README.md).
+
+## User Acceptance Testing Feedback
+
+Participants highlighted mechanic contact information, external live-location sharing, and the ability to assign mechanics to different jobs as useful features of RoadAssist.
+
+Suggested improvements included estimated mechanic arrival times, push notifications, and a dedicated mechanic management feature to simplify job assignment.
+
+These suggestions provide direction for future development and do not represent functionalities implemented in the current prototype.

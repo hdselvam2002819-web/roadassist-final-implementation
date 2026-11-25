@@ -74,7 +74,7 @@ For implementation and privacy boundaries, see [Mechanic Assignment and Location
 | API and business logic | Python, Django, Django REST Framework |
 | Database | PostgreSQL |
 | Authentication | JWT / SimpleJWT, refresh-token blacklisting, secure mobile token storage |
-| Maps and search | `flutter_map`, map tiles, device location, place search |
+| Maps and search | `flutter_map`, OpenStreetMap, device location and place search|
 | External mechanic location sharing | Google Maps sharing links opened outside the RoadAssist map |
 | Payments | Stripe Checkout and signed webhook verification (**test mode only**) |
 | Administration | Django Admin |
@@ -128,8 +128,38 @@ The single skipped backend test concerns SQLite-specific behaviour when the suit
 
 The [Objective 5 Technical Evaluation](docs/objective5_technical_evaluation.md) separately reports response-time measurements and **30/30 correct outcomes for predefined synthetic matching scenarios**. That result describes controlled eligibility decisions, **not** universal real-world matching accuracy.
 
-**User acceptance testing (UAT):** Participant survey responses and user-satisfaction results are not included in the above verification totals. They are a separate evaluation activity and should be documented only after responses have been collected and analysed.
+**User acceptance testing (UAT):** User acceptance testing was conducted with 10 participants who evaluated the driver and garage provider functionalities. All participants completed their assigned tasks, with 70% completing them independently. The general usability evaluation achieved an overall mean rating of 4.66 out of 5, while overall satisfaction achieved a rating of 4.8 out of 5. No technical problems were reported by participants during the evaluation. These findings represent a preliminary usability evaluation within a controlled testing environment.
 
 ## Project Scope
 
 RoadAssist demonstrates an integrated rule-based roadside-assistance workflow for academic evaluation. It does not offer production garage dispatch, independently verified live tracking, push notifications, real-money payment processing, or a guaranteed mechanical diagnosis. Online payments are restricted to **Stripe test mode**.
+
+ ## Project Evaluation Summary
+
+| Evaluation | Result |
+|---|---|
+| Flutter automated testing | 1,658 tests passed |
+| Flutter static analysis | No issues found |
+| Django automated testing | 234 passed, 1 skipped |
+| Matching accuracy | 100% across 30 predefined scenarios |
+| Response time evaluation | 100/100 successful executions |
+| Average API response times | 93–143 ms |
+| Average diagnostic processing time | 21.77 ms |
+| Average provider matching time | 23.90 ms |
+| UAT participants | 10 |
+| UAT task completion | 100% |
+| Overall usability rating | 4.66/5 |
+| Overall user satisfaction | 4.8/5 |
+
+These results were obtained under controlled testing conditions and do not represent production-level performance or guaranteed real-world accuracy.
+
+## Project Information
+
+- **Project:** A Rule-Based Roadside Assistance and Diagnostic Matching System for Urban Drivers
+- **Application Name:** RoadAssist
+- **Developer:** S. Hashini Dewmini
+- **Degree:** BSc (Hons) Computer Science in Software Engineering
+- **University:** Kingston University London
+- **Academic Partner:** ESOFT Uni
+- **Project Type:** Final Year Individual Project
+- **Year:** 2026

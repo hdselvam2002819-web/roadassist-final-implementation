@@ -2,7 +2,7 @@
 
 **Project:** A Rule-Based Roadside Assistance and Diagnostic Matching System for Urban Drivers
 **Implementation:** Flutter Android application, Django REST API, PostgreSQL, secured Django Admin, external Google Maps location sharing, and Stripe Checkout in test mode
-**Documentation snapshot:** 22 November 2026
+**Documentation snapshot:** 25 November 2026
 
 ## Overview
 
@@ -18,7 +18,7 @@ Business rules, permissions, and state transitions are enforced by the Django ba
 | Backend | Django, Django REST Framework | Authentication, authorization, rule-based diagnostics, matching, request status transitions, mechanic assignment validation and payment integration |
 | Database | PostgreSQL | Accounts, vehicles, diagnostic records, garages, provider matches, requests, assigned-mechanic fields and payment state |
 | Administration | Django Admin | Secured record management and garage approval |
-| Breakdown/garage maps | `flutter_map`, map tiles, device location and place search | Interactive location selection and geographical matching inputs |
+| Breakdown/garage maps | `flutter_map`, OpenStreetMap, device location and place search | Interactive location selection and geographical matching inputs |
 | Mechanic's shared location | Google Maps external sharing URL | Opens the mechanic-provided location sharing outside RoadAssist's map; RoadAssist is not the GPS streaming provider |
 | Payment service | Stripe-hosted Checkout, signed webhooks (**test mode**) | Demonstration card checkout and backend-verified payment status |
 
@@ -112,7 +112,27 @@ The [Objective 5 Technical Evaluation](objective5_technical_evaluation.md) repor
 
 ### User Acceptance Testing
 
-Participant-based UAT and user-satisfaction surveys form a separate evaluation from automated functional tests and backend benchmarks. **Survey findings are not reported here because participant results have not yet been collected and analysed.** Any subsequent UAT report should describe participant groups, tasks, survey questions, sample sizes, results, and limitations without presenting anticipated responses as findings.
+User acceptance testing was conducted with 10 participants using a Google Forms questionnaire to evaluate the usability, functionality and overall satisfaction of RoadAssist.
+
+| Evaluation metric | Result |
+|---|---|
+| Total participants | 10 |
+| Driver-only participants | 5 |
+| Garage Provider-only participants | 3 |
+| Participants testing both roles | 2 |
+| Successful task completion | 100% |
+| Independent task completion | 70% |
+| Overall general usability rating | 4.66/5 |
+| Overall user satisfaction | 4.8/5 |
+| Reported technical problems | None |
+
+Participants provided positive feedback on the diagnostic guidance, organised request management, mechanic assignment, external location sharing and service charge review.
+
+Areas identified for improvement included initial garage capability configuration and introductory guidance for new users.
+
+Suggested future enhancements included push notifications, in-app messaging, estimated mechanic arrival times, additional payment methods, multilingual support, iOS compatibility, garage earnings summaries, mechanic management and dark mode.
+
+These findings represent a preliminary evaluation involving a limited participant sample under controlled testing conditions. They do not establish usability or reliability across the wider population.
 
 ## Scope and Limitations
 
